@@ -178,7 +178,7 @@ export async function probeMediaFile(filePath: string): Promise<MediaProbeResult
         'json',
         filePath,
       ],
-      { timeout: 15000 }
+      { timeout: 15000, maxBuffer: 5 * 1024 * 1024 }
     );
 
     const data = JSON.parse(stdout || '{}');
@@ -763,6 +763,7 @@ export async function fetchYouTubeVideoDuration(videoUrl: string, userId?: strin
   try {
     const args = [
       '--no-playlist',
+      '--no-progress',
       '--skip-download',
       '--print',
       'duration',
@@ -770,7 +771,7 @@ export async function fetchYouTubeVideoDuration(videoUrl: string, userId?: strin
       '--',
       safeYt.canonicalUrl,
     ];
-    const { stdout } = await execFilePromise(ytdlpBinary, args, { timeout: 20000 });
+    const { stdout } = await execFilePromise(ytdlpBinary, args, { timeout: 20000, maxBuffer: 5 * 1024 * 1024 });
     const parsed = Number.parseFloat(String(stdout || '').trim());
     if (Number.isFinite(parsed) && parsed > 0) {
       return parsed;
@@ -894,6 +895,7 @@ export async function downloadYouTubeSlice({
 
   const ytdlpArgs = [
     '--no-playlist',
+    '--no-progress',
     '--no-part',
     '--merge-output-format',
     'mp4',
@@ -920,7 +922,7 @@ export async function downloadYouTubeSlice({
 
   try {
     try {
-      await execFilePromise(ytdlpBinary, ytdlpArgs, { timeout: 150000 });
+      await execFilePromise(ytdlpBinary, ytdlpArgs, { timeout: 150000, maxBuffer: 10 * 1024 * 1024 });
     } catch (directErr: any) {
       const directCombined = `${directErr?.message || ''}\n${directErr?.stderr || ''}`;
       if (isBotChallengeMessage(directCombined) || isStorageFullError(directErr)) {
@@ -929,7 +931,7 @@ export async function downloadYouTubeSlice({
       logger.warn('[YouTube Downloader] Tentativa direta falhou, tentando via python3', {
         error: extractCleanProcessError(directErr),
       });
-      await execFilePromise('python3', [ytdlpBinary, ...ytdlpArgs], { timeout: 150000 });
+      await execFilePromise('python3', [ytdlpBinary, ...ytdlpArgs], { timeout: 150000, maxBuffer: 10 * 1024 * 1024 });
     }
 
     // Strict deterministic file verification (never accept .part, .ytdl, or files from other requests)
@@ -1262,6 +1264,8 @@ export async function renderRealCutVideo({
     let coldOpenFilterComplex: string;
     const coldOpenArgs: string[] = [
       '-y',
+      '-loglevel',
+      'error',
       '-ss',
       String(Number(teaserConfig.absTeaserStartSec.toFixed(3))),
       '-t',
@@ -1312,7 +1316,7 @@ export async function renderRealCutVideo({
     );
 
     try {
-      await execFilePromise(ffmpegCmd, coldOpenArgs, { timeout: 180000 });
+      await execFilePromise(ffmpegCmd, coldOpenArgs, { timeout: 180000, maxBuffer: 10 * 1024 * 1024 });
       const postProbe = await probeMediaFile(outPath);
       if (postProbe.valid && postProbe.hasVideo) {
         return outPath;
@@ -1371,6 +1375,8 @@ export async function renderRealCutVideo({
 
   const ffmpegArgs: string[] = [
     '-y',
+    '-loglevel',
+    'error',
     '-ss',
     String(Number(startSec.toFixed(3))),
     '-t',
@@ -1417,7 +1423,7 @@ export async function renderRealCutVideo({
   );
 
   try {
-    await execFilePromise(ffmpegCmd, ffmpegArgs, { timeout: 180000 });
+    await execFilePromise(ffmpegCmd, ffmpegArgs, { timeout: 180000, maxBuffer: 10 * 1024 * 1024 });
 
     const postProbe = await probeMediaFile(outPath);
     if (!postProbe.valid || !postProbe.hasVideo) {
