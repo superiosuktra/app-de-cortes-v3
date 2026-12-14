@@ -29,17 +29,22 @@ export function sanitizeFileName(name: string, maxLength: number = 40): string {
  * Generates an SRT subtitle content string from a cut's overlay sample or timing
  */
 export function generateSrtContent(cut: ViralCut): string {
+  const safeDuration =
+    Number.isFinite(Number(cut.durationSeconds)) && Number(cut.durationSeconds) > 0
+      ? Number(cut.durationSeconds)
+      : 30;
+  const fallbackText = String(cut.hook || cut.title || 'Corte Viral');
   const words =
-    cut.overlaySubtitlesSample && cut.overlaySubtitlesSample.length > 0
-      ? cut.overlaySubtitlesSample
-      : (cut.hook || cut.title).split(/\s+/).filter(Boolean);
+    Array.isArray(cut.overlaySubtitlesSample) && cut.overlaySubtitlesSample.length > 0
+      ? cut.overlaySubtitlesSample.map((w) => String(w ?? '')).filter(Boolean)
+      : fallbackText.split(/\s+/).filter(Boolean);
 
   let srt = '';
   let start = 0;
-  const chunkDur = Math.max(1.8, Math.min(3.5, cut.durationSeconds / Math.max(1, words.length)));
+  const chunkDur = Math.max(1.8, Math.min(3.5, safeDuration / Math.max(1, words.length)));
 
   words.forEach((chunk, idx) => {
-    const end = Math.min(cut.durationSeconds, start + chunkDur);
+    const end = Math.min(safeDuration, start + chunkDur);
 
     const formatSrtTime = (seconds: number) => {
       const h = Math.floor(seconds / 3600);

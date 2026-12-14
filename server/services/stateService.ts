@@ -290,6 +290,7 @@ const DEFAULT_STATE: PersistedState = {
 };
 
 class StateManager {
+  private static readonly MAX_CACHED_USERS = 500;
   private userStates = new Map<string, PersistedState>();
   private saveTimeouts = new Map<string, NodeJS.Timeout>();
 
@@ -328,6 +329,28 @@ class StateManager {
   public getState(userId: string): PersistedState {
     const key = userId || 'anonymous';
     if (!this.userStates.has(key)) {
+      if (this.userStates.size >= StateManager.MAX_CACHED_USERS) {
+        // Evict oldest clean entry (no pending debounced save)
+        for (const cachedKey of this.userStates.keys()) {
+          if (!this.saveTimeouts.has(cachedKey)) {
+            this.userStates.delete(cachedKey);
+            break;
+          }
+        }
+        // If all entries are dirty, flush and evict the oldest entry
+        if (this.userStates.size >= StateManager.MAX_CACHED_USERS) {
+          const oldestKey = this.userStates.keys().next().value;
+          if (oldestKey !== undefined) {
+            const pending = this.saveTimeouts.get(oldestKey);
+            if (pending) {
+              clearTimeout(pending);
+              this.saveTimeouts.delete(oldestKey);
+              this.saveNow(oldestKey);
+            }
+            this.userStates.delete(oldestKey);
+          }
+        }
+      }
       const state = this.loadUserState(key);
       this.userStates.set(key, state);
     }
@@ -409,9 +432,22 @@ class StateManager {
       };
     }
     if (creds.webhooks) {
+      const prevWh = state.credentials.webhooks || {};
       state.credentials.webhooks = {
-        ...(state.credentials.webhooks || {}),
-        ...creds.webhooks,
+        discordWebhookUrl: preserveRealSecret(
+          creds.webhooks.discordWebhookUrl,
+          prevWh.discordWebhookUrl,
+          prevWh.discordWebhookUrl ? 'connected' : undefined
+        ),
+        telegramBotToken: preserveRealSecret(
+          creds.webhooks.telegramBotToken,
+          prevWh.telegramBotToken,
+          prevWh.telegramBotToken ? 'connected' : undefined
+        ),
+        telegramChatId:
+          creds.webhooks.telegramChatId !== undefined
+            ? creds.webhooks.telegramChatId
+            : prevWh.telegramChatId,
       };
     }
     if (creds.aiConfig) {
@@ -475,6 +511,16 @@ class StateManager {
     this.scheduleSave(userId);
   }
 
+  public flushAll(): void {
+    const pendingUsers = Array.from(this.saveTimeouts.keys());
+    for (const userId of pendingUsers) {
+      const timeout = this.saveTimeouts.get(userId);
+      if (timeout) clearTimeout(timeout);
+      this.saveTimeouts.delete(userId);
+      this.saveNow(userId);
+    }
+  }
+
   private scheduleSave(userId: string): void {
     const existing = this.saveTimeouts.get(userId);
     if (existing) clearTimeout(existing);
@@ -482,6 +528,7 @@ class StateManager {
     this.saveTimeouts.set(
       userId,
       setTimeout(() => {
+        this.saveTimeouts.delete(userId);
         this.saveNow(userId);
       }, 500)
     );

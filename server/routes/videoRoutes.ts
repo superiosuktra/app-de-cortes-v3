@@ -12,6 +12,7 @@ import {
   resolveGeminiApiKey,
 } from '../services/geminiService.js';
 import { stateManager } from '../services/stateService.js';
+import { buildSafeCredentials } from './stateRoutes.js';
 import { generateFfmpegCommand } from '../services/ffmpegService.js';
 import {
   createRateLimiter,
@@ -120,8 +121,8 @@ async function handleAnalyze(req: Request, res: Response) {
     let validCutsCount = 6;
     if (cutsCount !== undefined) {
       const parsed = Number(cutsCount);
-      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 12) {
-        return res.status(400).json({ error: 'cutsCount deve ser um número finito entre 1 e 12.' });
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 30) {
+        return res.status(400).json({ error: 'cutsCount deve ser um número finito entre 1 e 30.' });
       }
       validCutsCount = Math.floor(parsed);
     }
@@ -292,7 +293,7 @@ videoRouter.get('/gemini/status', (req: Request, res: Response) => {
     configured: hasKey,
     model: GEMINI_TEXT_MODEL,
     hasEnvKey: hasKey,
-    aiConfig: creds.aiConfig,
+    aiConfig: buildSafeCredentials(creds).aiConfig,
   });
 });
 
@@ -305,10 +306,12 @@ videoRouter.post('/ai/test-local', aiVerifyRateLimiter, async (req: Request, res
   const rawEndpoint = String(req.body?.endpoint || 'http://localhost:11434').trim().replace(/\/$/, '');
   const model = String(req.body?.model || 'llama3:8b').trim();
 
+  const allowLocalNetwork = process.env.NODE_ENV !== 'production';
+
   // Validate URL and enforce SSRF defenses
   let parsedUrl: URL;
   try {
-    parsedUrl = await assertSafeOutboundUrl(rawEndpoint);
+    parsedUrl = await assertSafeOutboundUrl(rawEndpoint, { allowLocalNetwork });
   } catch (err: any) {
     return res.status(400).json({ success: false, error: err?.message || 'Endpoint inválido ou bloqueado por segurança (SSRF).' });
   }
@@ -321,6 +324,7 @@ videoRouter.post('/ai/test-local', aiVerifyRateLimiter, async (req: Request, res
     const tagsRes = await safeFetch(`${parsedUrl.origin}/api/tags`, {
       method: 'GET',
       signal: controller.signal,
+      allowLocalNetwork,
     });
     clearTimeout(timeoutId);
     const latencyMs = Date.now() - startTime;
@@ -378,3 +382,5 @@ videoRouter.post('/export-xml', async (req: Request, res: Response) => {
     res.status(500).json({ error: err.message || 'Erro ao gerar arquivo XML do Premiere Pro.' });
   }
 });
+
+

@@ -287,13 +287,22 @@ export async function fetchTranscript(videoId: string): Promise<CachedTranscript
       });
 
       if (transcriptItems && transcriptItems.length > 0) {
+        const maxOffset = Math.max(...transcriptItems.map((it) => Number(it.offset) || 0));
+        const maxDur = Math.max(...transcriptItems.map((it) => Number(it.duration) || 0));
+        const isMilliseconds =
+          videoDurationSec > 0
+            ? maxOffset > videoDurationSec * 2 || maxDur > 1000
+            : maxOffset > 10000 || maxDur > 1000;
+
         segments = transcriptItems.map((item) => {
-          const startSec = Math.floor(item.offset / 1000);
-          const durSec = Math.max(2, Math.floor((item.duration || 4000) / 1000));
+          const rawOffset = Number(item.offset) || 0;
+          const rawDur = Number(item.duration) || (isMilliseconds ? 4000 : 4);
+          const startSec = Math.max(0, Math.floor(isMilliseconds ? rawOffset / 1000 : rawOffset));
+          const durSec = Math.max(2, Math.floor(isMilliseconds ? rawDur / 1000 : rawDur));
           return {
             startSec,
             endSec: startSec + durSec,
-            text: item.text
+            text: String(item.text || '')
               .replace(/&amp;/g, '&')
               .replace(/&#39;/g, "'")
               .replace(/\s+/g, ' ')

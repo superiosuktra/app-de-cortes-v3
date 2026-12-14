@@ -91,6 +91,8 @@ export function buildSafeCredentials(creds: PersistedCredentials) {
       hasAnthropicKey: Boolean(ai.anthropicApiKey),
     },
     webhooks: {
+      discordWebhookUrl: wh.discordWebhookUrl ? '••••••••' : '',
+      telegramBotToken: wh.telegramBotToken ? '••••••••' : '',
       hasDiscordWebhook: Boolean(wh.discordWebhookUrl),
       hasTelegramToken: Boolean(wh.telegramBotToken),
       telegramChatId: wh.telegramChatId || '',
