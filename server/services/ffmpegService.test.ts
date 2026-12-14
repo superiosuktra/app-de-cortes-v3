@@ -10,6 +10,7 @@ import {
   buildSubtitleDrawtextChain,
   downloadYouTubeSlice,
   escapeDrawtextText,
+  getFfmpegPath,
   probeMediaFile,
   renderRealCutVideo,
   resolveTeaserConfig,
@@ -167,7 +168,20 @@ test('buildSubtitleBlocks and escapeDrawtextText split into 2-5 words, <=30 char
   assert.ok(escaped.includes('%%'), 'Percent signs are escaped for drawtext');
 });
 
-test('renderRealCutVideo handles horizontal, vertical, square, and silent videos safely and rejects out-of-range cuts', async () => {
+async function isFfmpegAvailable(): Promise<boolean> {
+  try {
+    await execFileAsync(getFfmpegPath(), ['-version'], { timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('renderRealCutVideo handles horizontal, vertical, square, and silent videos safely and rejects out-of-range cuts', async (t) => {
+  if (!(await isFfmpegAvailable())) {
+    t.skip('ffmpeg binary not available in PATH on this machine');
+    return;
+  }
   const filesToClean: string[] = [];
   try {
     // 1. Horizontal 16:9 with audio
