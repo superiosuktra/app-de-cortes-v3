@@ -1058,3 +1058,63 @@ test('P1.3 & P1.4 - videoWorker facade removed and async file stats in request h
   assert.equal(fs.existsSync(facadeQueuePath), false, 'server/queue/videoQueue.ts must be deleted');
 });
 
+test('P0 regression guard - session hash cannot act as raw token, clipId overwrite blocked, CSP anti-clickjacking enforced, deep JSON blocked', async () => {
+  // 1. Session hash MUST NOT authenticate as raw token
+  const rawToken = `raw_session_guard_${Date.now()}`;
+  const storedHash = hashSessionToken(rawToken);
+  db.createSession('usr_hash_guard', rawToken, Date.now() + 60_000);
+  assert.equal(db.getSessionByRawToken(rawToken)?.user_id, 'usr_hash_guard');
+  assert.equal(db.getSessionByRawToken(storedHash), undefined, 'Leaked SHA-256 hash must NOT authenticate as a raw bearer token');
+  db.deleteSessionByRawToken(rawToken);
+
+  // 2. Cross-user clipId overwrite on POST /api/clips/:clipId/render MUST return 404
+  await withTestServer(async (baseUrl) => {
+    const tokenA = createAuthSession('usr_clip_owner_a', 'owner_a@test.local');
+    const tokenB = createAuthSession('usr_clip_attacker_b', 'attacker_b@test.local');
+    const clipId = `clip_owned_guard_${Date.now()}`;
+    const fakeMp4 = path.join(TEMP_DIR, `${clipId}.mp4`);
+    fs.writeFileSync(fakeMp4, Buffer.from('00000018667479706d703432', 'hex'));
+    jobQueue.registerRenderedClip(clipId, fakeMp4, 10, 12, 'usr_clip_owner_a');
+
+    try {
+      const resOverwrite = await fetch(`${baseUrl}/api/clips/${clipId}/render`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenB}`,
+        },
+        body: JSON.stringify({
+          videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          startTime: '00:00',
+          endTime: '00:10',
+        }),
+      });
+      assert.equal(resOverwrite.status, 404, 'User B must get 404 and never overwrite User A clipId');
+      assert.equal(jobQueue.getRenderedClip(clipId)?.userId, 'usr_clip_owner_a', 'User A clip ownership must remain intact');
+
+      // 3. CSP and anti-clickjacking headers + /ready check
+      const resReady = await fetch(`${baseUrl}/ready`);
+      assert.equal(resReady.status, 200);
+      assert.equal(resReady.headers.get('x-frame-options'), 'SAMEORIGIN');
+      const csp = resReady.headers.get('content-security-policy') || '';
+      assert.ok(csp.includes("frame-ancestors 'self'"), 'CSP must restrict frame-ancestors to self');
+      assert.ok(csp.includes("connect-src 'self'"), 'CSP must restrict connect-src to self');
+      assert.ok(!csp.includes('frame-ancestors *'), 'CSP must never allow frame-ancestors *');
+
+      // 4. Deeply nested JSON (>12 levels) must return 413
+      let deep: any = { leaf: 'ok' };
+      for (let i = 0; i < 16; i++) deep = { nested: deep };
+      const resDeep = await fetch(`${baseUrl}/api/video-info`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenA}`,
+        },
+        body: JSON.stringify(deep),
+      });
+      assert.equal(resDeep.status, 413, 'Payloads nested deeper than 12 levels must return 413');
+    } finally {
+      try { fs.unlinkSync(fakeMp4); } catch {}
+    }
+  });
+});
