@@ -1,5 +1,4 @@
-import dotenv from 'dotenv';
-dotenv.config({ override: true });
+import 'dotenv/config';
 import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';

@@ -105,16 +105,17 @@ export async function createBatchZipArchive(options: CreateZipOptions): Promise<
       if (settled) return;
       settled = true;
       try {
-        if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+        output.destroy();
       } catch {}
+      fs.promises.unlink(zipPath).catch(() => {});
       reject(err);
     };
 
-    output.on('close', () => {
+    output.on('close', async () => {
       if (settled) return;
       settled = true;
       try {
-        const stats = fs.statSync(zipPath);
+        const stats = await fs.promises.stat(zipPath);
         console.log(`[ZipService] Arquivo ZIP concluído: ${zipPath} (${(stats.size / (1024 * 1024)).toFixed(2)} MB)`);
         resolve({
           zipPath,
@@ -122,12 +123,18 @@ export async function createBatchZipArchive(options: CreateZipOptions): Promise<
           filesCount: cuts.length,
         });
       } catch (err: any) {
+        fs.promises.unlink(zipPath).catch(() => {});
         reject(err);
       }
     });
 
     output.on('error', (err: Error) => {
       console.error('[ZipService] Erro ao gravar arquivo ZIP:', err);
+      fail(err);
+    });
+
+    archive.on('error', (err: Error) => {
+      console.error('[ZipService] Erro no arquivador yazl:', err);
       fail(err);
     });
 
