@@ -67,16 +67,16 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction) 
     try {
       const hashed = hashSessionToken(token);
       const session = db
-        .prepare('SELECT user_id, session_token, expires_at, created_at FROM user_sessions WHERE session_token = ? OR session_token = ?')
-        .get(hashed, token) as any;
+        .prepare('SELECT user_id, session_token, expires_at, created_at FROM user_sessions WHERE session_token = ?')
+        .get(hashed) as any;
 
       if (session) {
-        // Validate expiration
+        // Validate expiration (fail-closed)
         const expiresAtMs = new Date(session.expires_at).getTime();
-        if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
-          // Session expired -> delete and do not authenticate
+        if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+          // Session expired or malformed -> delete and do not authenticate
           try {
-            db.prepare('DELETE FROM user_sessions WHERE session_token = ? OR session_token = ?').run(token, hashed);
+            db.prepare('DELETE FROM user_sessions WHERE session_token = ?').run(hashed);
           } catch {}
         } else {
           // Find user by user_id
@@ -101,8 +101,8 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction) 
     }
   }
 
-  const fullPath = (req.baseUrl || '') + req.path;
-  const cleanPath = fullPath.replace(/\/$/, '');
+  const fullPath = ((req.baseUrl || '') + req.path).toLowerCase();
+  const cleanPath = fullPath.replace(/\/+$/, '');
 
   // Allow non-API requests (static assets, SPA entry points, legal pages)
   if (!fullPath.startsWith('/api')) {

@@ -18,6 +18,15 @@ interface XmlCutData {
   sourceFilePath?: string;
 }
 
+function escapeXml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 /**
  * Generates an industry-standard Adobe Premiere Pro / Final Cut Pro 7 XML (xmeml v5)
  * for importing timeline cuts, in/out marks, audio sync, and clip markers into Premiere Pro or DaVinci Resolve.
@@ -34,20 +43,11 @@ export function generatePremiereXml(cut: XmlCutData): string {
   const endFrame = Math.round(endSec * fps);
   const durationFrames = Math.round(durationSec * fps);
 
-  const safeTitle = (cut.title || 'Corte_Viral')
-    .replace(/[<>&'"]/g, (c) => {
-      switch (c) {
-        case '<': return '&lt;';
-        case '>': return '&gt;';
-        case '&': return '&amp;';
-        case '\'': return '&apos;';
-        case '"': return '&quot;';
-        default: return c;
-      }
-    });
-
-  const safeVideoTitle = (cut.videoTitle || 'Origem_Podcast')
-    .replace(/[<>&'"]/g, '');
+  const safeTitle = escapeXml(cut.title || 'Corte_Viral');
+  const safeVideoTitle = escapeXml(cut.videoTitle || 'Origem_Podcast');
+  const safePathUrl = escapeXml(cut.sourceFilePath || cut.videoUrl || 'file://localhost/source.mp4');
+  const safeHook = cut.hook ? escapeXml(String(cut.hook).slice(0, 80)) : 'Início de Alto Impacto';
+  const safePayoff = cut.payoff ? escapeXml(String(cut.payoff).slice(0, 80)) : 'Momento Viral';
 
   const hookMarkerFrame = Math.min(durationFrames, Math.round(3 * fps));
   const climaxMarkerFrame = Math.round(durationFrames * 0.65);
@@ -89,7 +89,7 @@ export function generatePremiereXml(cut: XmlCutData): string {
             <out>${endFrame}</out>
             <file id="file-source-1">
               <name>${safeVideoTitle}.mp4</name>
-              <pathurl>${cut.sourceFilePath || cut.videoUrl || 'file://localhost/source.mp4'}</pathurl>
+              <pathurl>${safePathUrl}</pathurl>
               <rate>
                 <timebase>${fps}</timebase>
                 <ntsc>FALSE</ntsc>
@@ -156,12 +156,12 @@ export function generatePremiereXml(cut: XmlCutData): string {
       </audio>
     </media>
     <marker>
-      <comment>⚡ GANCHO INICIAL: ${cut.hook ? cut.hook.slice(0, 80).replace(/[<>&'"]/g, '') : 'Início de Alto Impacto'}</comment>
+      <comment>⚡ GANCHO INICIAL: ${safeHook}</comment>
       <in>0</in>
       <out>${hookMarkerFrame}</out>
     </marker>
     <marker>
-      <comment>🔥 CLÍMAX / PAYOFF: ${cut.payoff ? cut.payoff.slice(0, 80).replace(/[<>&'"]/g, '') : 'Momento Viral'}</comment>
+      <comment>🔥 CLÍMAX / PAYOFF: ${safePayoff}</comment>
       <in>${climaxMarkerFrame}</in>
       <out>${climaxMarkerFrame + 30}</out>
     </marker>

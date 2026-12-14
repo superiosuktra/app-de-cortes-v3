@@ -15,7 +15,7 @@ export function securityHeadersMiddleware(_req: Request, res: Response, next: Ne
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self' https://www.youtube.com; frame-ancestors 'self';"
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https: blob:; media-src 'self' blob:; connect-src 'self'; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self';"
   );
   // P1 — HSTS: obrigatório em produção para garantir transporte seguro por 2 anos
   if (process.env.NODE_ENV === 'production') {
@@ -348,7 +348,7 @@ export function parseHttpRange(
   return { valid: true, start, end, chunkSize: end - start + 1 };
 }
 
-export function isPrivateIp(ip: string): boolean {
+function normalizeIpLiteral(ip: string): string {
   let clean = ip.toLowerCase().replace(/^\[|\]$/g, '').trim();
 
   // Handle decimal IP (e.g. 2130706433 -> 127.0.0.1)
@@ -357,33 +357,112 @@ export function isPrivateIp(ip: string): boolean {
     if (Number.isFinite(n) && n >= 0 && n <= 0xffffffff) {
       clean = `${(n >>> 24) & 0xff}.${(n >>> 16) & 0xff}.${(n >>> 8) & 0xff}.${n & 0xff}`;
     }
-  }
-
-  // Handle hex IP (e.g. 0x7f000001 -> 127.0.0.1)
-  if (/^0x[0-9a-f]+$/i.test(clean)) {
+  } else if (/^0x[0-9a-f]+$/i.test(clean)) {
+    // Handle hex IP (e.g. 0x7f000001 -> 127.0.0.1)
     const n = parseInt(clean, 16);
     if (Number.isFinite(n) && n >= 0 && n <= 0xffffffff) {
       clean = `${(n >>> 24) & 0xff}.${(n >>> 16) & 0xff}.${(n >>> 8) & 0xff}.${n & 0xff}`;
     }
   }
 
-  // IPv4-mapped IPv6 like ::ffff:127.0.0.1 or ::ffff:7f00:1
-  if (clean.startsWith('::ffff:')) {
-    const mapped = clean.slice(7);
-    if (net.isIPv4(mapped)) {
-      return isPrivateIp(mapped);
+  return clean;
+}
+
+function expandIpv6ToHextets(ip: string): number[] | null {
+  const noZone = ip.split('%')[0];
+  if (!net.isIPv6(noZone)) return null;
+
+  let normalized = noZone;
+  const lastColon = normalized.lastIndexOf(':');
+  const tail = lastColon !== -1 ? normalized.slice(lastColon + 1) : '';
+  if (tail.includes('.') && net.isIPv4(tail)) {
+    const octets = tail.split('.').map((p) => parseInt(p, 10));
+    const h1 = ((octets[0] << 8) | octets[1]).toString(16);
+    const h2 = ((octets[2] << 8) | octets[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${h1}:${h2}`;
+  }
+
+  const doubleColonParts = normalized.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const left = doubleColonParts[0] ? doubleColonParts[0].split(':') : [];
+  const right = doubleColonParts.length === 2 && doubleColonParts[1] ? doubleColonParts[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (doubleColonParts.length === 1 && missing !== 0) return null;
+  if (doubleColonParts.length === 2 && missing < 1) return null;
+
+  const fullParts =
+    doubleColonParts.length === 2 ? [...left, ...Array(missing).fill('0'), ...right] : left;
+
+  if (fullParts.length !== 8) return null;
+  const hextets = fullParts.map((part) => parseInt(part, 16));
+  if (hextets.some((h) => !Number.isFinite(h) || h < 0 || h > 0xffff)) return null;
+  return hextets;
+}
+
+function isCloudMetadataTarget(ip: string): boolean {
+  const clean = normalizeIpLiteral(ip);
+  if (clean.includes('meta-data') || clean.includes('metadata')) return true;
+
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map((p) => parseInt(p, 10));
+    if (parts[0] === 169 && parts[1] === 254) return true; // 169.254.0.0/16 cloud metadata / link-local
+    if (clean === '100.100.100.200') return true; // Alibaba Cloud metadata
+    return false;
+  }
+
+  const hextets = expandIpv6ToHextets(clean);
+  if (hextets) {
+    // IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), IPv4-translated (::ffff:0:a.b.c.d)
+    if (
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      ((hextets[4] === 0 && (hextets[5] === 0xffff || hextets[5] === 0)) ||
+        (hextets[4] === 0xffff && hextets[5] === 0))
+    ) {
+      const b0 = (hextets[6] >> 8) & 0xff;
+      const b1 = hextets[6] & 0xff;
+      const b2 = (hextets[7] >> 8) & 0xff;
+      const b3 = hextets[7] & 0xff;
+      return isCloudMetadataTarget(`${b0}.${b1}.${b2}.${b3}`);
     }
-    const parts = mapped.split(':');
-    if (parts.length === 2 && /^[0-9a-f]{1,4}$/i.test(parts[0]) && /^[0-9a-f]{1,4}$/i.test(parts[1])) {
-      const num1 = parseInt(parts[0], 16);
-      const num2 = parseInt(parts[1], 16);
-      const b0 = (num1 >> 8) & 0xff;
-      const b1 = num1 & 0xff;
-      const b2 = (num2 >> 8) & 0xff;
-      const b3 = num2 & 0xff;
-      return isPrivateIp(`${b0}.${b1}.${b2}.${b3}`);
+    // NAT64 well-known prefix 64:ff9b::/96 targeting metadata
+    if (
+      hextets[0] === 0x0064 &&
+      hextets[1] === 0xff9b &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0
+    ) {
+      const b0 = (hextets[6] >> 8) & 0xff;
+      const b1 = hextets[6] & 0xff;
+      const b2 = (hextets[7] >> 8) & 0xff;
+      const b3 = hextets[7] & 0xff;
+      return isCloudMetadataTarget(`${b0}.${b1}.${b2}.${b3}`);
+    }
+    // AWS IMDSv2 IPv6 fd00:ec2::254
+    if (
+      hextets[0] === 0xfd00 &&
+      hextets[1] === 0x0ec2 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0 &&
+      hextets[6] === 0 &&
+      hextets[7] === 0x0254
+    ) {
+      return true;
     }
   }
+
+  return false;
+}
+
+export function isPrivateIp(ip: string): boolean {
+  const clean = normalizeIpLiteral(ip);
 
   // Check IPv4
   if (net.isIPv4(clean)) {
@@ -400,11 +479,56 @@ export function isPrivateIp(ip: string): boolean {
     return false;
   }
 
-  // Check IPv6
-  if (net.isIPv6(clean)) {
-    if (clean === '::1' || clean === '::' || clean === '0:0:0:0:0:0:0:1' || clean === '0:0:0:0:0:0:0:0') return true;
-    if (clean.startsWith('fc') || clean.startsWith('fd')) return true; // Unique Local Address fc00::/7
-    if (clean.startsWith('fe80:')) return true; // Link-Local fe80::/10
+  // Check IPv6 (expanded to 8 x 16-bit hextets to eliminate abbreviation bypasses)
+  const hextets = expandIpv6ToHextets(clean);
+  if (hextets) {
+    const [h0, h1, h2, h3, h4, h5, h6, h7] = hextets;
+
+    // Unspecified (::), Loopback (::1), and deprecated IPv4-compatible (::/96)
+    if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+      return true;
+    }
+
+    // IPv4-mapped IPv6 (::ffff:0:0/96)
+    if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff) {
+      const b0 = (h6 >> 8) & 0xff;
+      const b1 = h6 & 0xff;
+      const b2 = (h7 >> 8) & 0xff;
+      const b3 = h7 & 0xff;
+      return isPrivateIp(`${b0}.${b1}.${b2}.${b3}`);
+    }
+
+    // IPv4-translated (::ffff:0:0:0/96)
+    if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
+      const b0 = (h6 >> 8) & 0xff;
+      const b1 = h6 & 0xff;
+      const b2 = (h7 >> 8) & 0xff;
+      const b3 = h7 & 0xff;
+      return isPrivateIp(`${b0}.${b1}.${b2}.${b3}`);
+    }
+
+    // NAT64 well-known prefix (64:ff9b::/96)
+    if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+      return true;
+    }
+
+    // Discard-Only Address Block (100::/64)
+    if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) {
+      return true;
+    }
+
+    // Unique Local Address fc00::/7 (fc00..fdff)
+    if ((h0 & 0xfe00) === 0xfc00) return true;
+
+    // Link-Local fe80::/10 (fe80..febf, i.e. fe[89ab])
+    if ((h0 & 0xffc0) === 0xfe80) return true;
+
+    // Deprecated Site-Local fec0::/10 (fec0..feff)
+    if ((h0 & 0xffc0) === 0xfec0) return true;
+
+    // Multicast ff00::/8 (ff00..ffff)
+    if ((h0 & 0xff00) === 0xff00) return true;
+
     return false;
   }
 
@@ -424,7 +548,10 @@ export function isPrivateIp(ip: string): boolean {
 
 export async function assertSafeOutboundUrl(
   urlStr: string,
-  options?: { lookupFn?: (host: string) => Promise<Array<{ address: string; family: number }>> }
+  options?: {
+    lookupFn?: (host: string) => Promise<Array<{ address: string; family: number }>>;
+    allowLocalNetwork?: boolean;
+  }
 ): Promise<URL> {
   let parsed: URL;
   try {
@@ -437,8 +564,14 @@ export async function assertSafeOutboundUrl(
     throw new Error(`Protocolo inseguro: ${parsed.protocol}. Apenas protocolos permitidos (http/https).`);
   }
 
+  const allowLocal = Boolean(options?.allowLocalNetwork) && process.env.NODE_ENV !== 'production';
   const cleanHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (isPrivateIp(cleanHost)) {
+
+  if (isCloudMetadataTarget(cleanHost)) {
+    throw new Error(`SSRF bloqueado: acesso a endereço de metadados em nuvem negado (${cleanHost})`);
+  }
+
+  if (!allowLocal && isPrivateIp(cleanHost)) {
     throw new Error(`SSRF bloqueado: endereço de rede privada ou local (${cleanHost})`);
   }
 
@@ -462,7 +595,10 @@ export async function assertSafeOutboundUrl(
   if (!net.isIP(cleanHost)) {
     const resolved = await lookup(cleanHost);
     for (const r of resolved) {
-      if (isPrivateIp(r.address)) {
+      if (isCloudMetadataTarget(r.address)) {
+        throw new Error(`SSRF bloqueado: DNS resolveu para endereço de metadados em nuvem (${r.address})`);
+      }
+      if (!allowLocal && isPrivateIp(r.address)) {
         throw new Error(`SSRF bloqueado: DNS resolveu para endereço privado (${r.address})`);
       }
     }
@@ -477,20 +613,21 @@ export async function assertSafeOutboundUrl(
  */
 export async function safeFetch(
   urlInput: string | URL,
-  init?: RequestInit & { maxResponseBytes?: number; timeoutMs?: number },
+  init?: RequestInit & { maxResponseBytes?: number; timeoutMs?: number; allowLocalNetwork?: boolean },
   maxRedirects = 3
 ): Promise<globalThis.Response> {
   let currentUrl = typeof urlInput === 'string' ? urlInput : urlInput.toString();
   let redirectsRemaining = maxRedirects;
-  const timeoutMs = init?.timeoutMs || 15000;
-  const maxBytes = init?.maxResponseBytes || 10 * 1024 * 1024; // 10MB limit
+  const { maxResponseBytes, timeoutMs: customTimeoutMs, allowLocalNetwork, ...fetchInit } = init || {};
+  const timeoutMs = customTimeoutMs || 15000;
+  const maxBytes = maxResponseBytes || 10 * 1024 * 1024; // 10MB limit
 
   while (true) {
-    await assertSafeOutboundUrl(currentUrl);
+    await assertSafeOutboundUrl(currentUrl, { allowLocalNetwork });
 
-    const signal = init?.signal || (AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined);
+    const signal = fetchInit.signal || (AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined);
     const res = await fetch(currentUrl, {
-      ...init,
+      ...fetchInit,
       signal,
       redirect: 'manual',
     });
@@ -510,7 +647,7 @@ export async function safeFetch(
       }
       redirectsRemaining--;
       const nextUrl = new URL(location, currentUrl).toString();
-      await assertSafeOutboundUrl(nextUrl);
+      await assertSafeOutboundUrl(nextUrl, { allowLocalNetwork });
       currentUrl = nextUrl;
       continue;
     }

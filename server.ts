@@ -1,5 +1,4 @@
 import express, { Request, Response, NextFunction } from 'express';
-import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import crypto from 'crypto';
 import { ensureDirectories, PORT } from './server/config.js';
@@ -14,7 +13,8 @@ import { videoRouter } from './server/routes/videoRoutes.js';
 import { cutRouter } from './server/routes/cutRoutes.js';
 import { socialRouter } from './server/routes/socialRoutes.js';
 import { stateRouter } from './server/routes/stateRoutes.js';
-import db from './server/db.js';
+import db, { closeDb } from './server/db.js';
+import { stateManager } from './server/services/stateService.js';
 // Worker facade removed (Phase 2)
 import { cleanExpiredJobsAndFiles } from './server/services/jobQueueService.js';
 
@@ -120,6 +120,7 @@ async function startServer() {
   const app = createApp();
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -155,11 +156,23 @@ async function startServer() {
   const gracefulShutdown = (signal: string) => {
     console.log(`[Process] Received ${signal}, shutting down gracefully...`);
     server.close(() => {
+      try {
+        stateManager.flushAll();
+      } catch (err) {
+        console.error('[Process] Erro ao sincronizar estados pendentes:', err);
+      }
+      closeDb();
       console.log('[Process] HTTP server closed.');
       process.exit(0);
     });
     // Force-exit if close takes longer than 10 s
-    setTimeout(() => process.exit(1), 10000).unref();
+    setTimeout(() => {
+      try {
+        stateManager.flushAll();
+        closeDb();
+      } catch {}
+      process.exit(1);
+    }, 10000).unref();
   };
 
   process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
@@ -182,3 +195,4 @@ async function startServer() {
 if (process.env.NODE_ENV !== 'test') {
   startServer();
 }
+

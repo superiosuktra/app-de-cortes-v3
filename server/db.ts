@@ -48,10 +48,12 @@ export function hashSessionToken(token: string): string {
 // Initialize SQLite database instance
 const sqlite = new Database(sqlitePath);
 
-// Enable WAL mode, foreign keys, and normal synchronous mode
+// Enable WAL mode, foreign keys, busy timeout, autocheckpoint, and normal synchronous mode
 sqlite.pragma('journal_mode = WAL');
 sqlite.pragma('foreign_keys = ON');
 sqlite.pragma('synchronous = NORMAL');
+sqlite.pragma('busy_timeout = 5000');
+sqlite.pragma('wal_autocheckpoint = 1000');
 
 function runMigrations() {
   sqlite.exec(`
@@ -280,12 +282,42 @@ function runMigrations() {
       'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
     ).run(3, '003_job_persistence_columns', new Date().toISOString());
   }
+
+  // Migration 4: Composite and cleanup performance indexes
+  if (!appliedVersions.has(4)) {
+    sqlite.transaction(() => {
+      sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs(user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_jobs_status_updated ON jobs(status, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_rendered_clips_created ON rendered_clips(created_at);
+      `);
+      sqlite.prepare(
+        'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+      ).run(4, '004_performance_indexes', new Date().toISOString());
+    })();
+    console.log('[Db] Migração 4 aplicada com sucesso: índices de performance criados.');
+  }
 }
 
 runMigrations();
 
 export function initDb() {
   console.log('✅ SQLite (better-sqlite3) ativo em:', sqlitePath);
+}
+
+export function closeDb(): void {
+  try {
+    sqlite.pragma('wal_checkpoint(TRUNCATE)');
+  } catch (err) {
+    console.warn('[Db] Aviso ao executar wal_checkpoint(TRUNCATE):', err);
+  }
+  try {
+    if (sqlite.open) {
+      sqlite.close();
+    }
+  } catch (err) {
+    console.warn('[Db] Aviso ao fechar conexão SQLite:', err);
+  }
 }
 
 // Compatibility layer for direct dictionary access: db.data.users, db.data.sessions, etc.
@@ -298,8 +330,14 @@ const usersProxy = new Proxy({} as Record<string, any>, {
   set(_target, prop: string, val: any) {
     const id = val?.id || prop;
     sqlite.prepare(`
-      INSERT OR REPLACE INTO users (id, google_id, email, name, picture, created_at, last_login)
+      INSERT INTO users (id, google_id, email, name, picture, created_at, last_login)
       VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        google_id = COALESCE(excluded.google_id, users.google_id),
+        email = COALESCE(excluded.email, users.email),
+        name = COALESCE(excluded.name, users.name),
+        picture = COALESCE(excluded.picture, users.picture),
+        last_login = excluded.last_login
     `).run(
       id,
       val?.google_id || null,
