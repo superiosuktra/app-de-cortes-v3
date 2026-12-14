@@ -231,6 +231,23 @@ cutRouter.post('/clips/:clipId/render', renderRateLimiter, async (req: Request, 
   let shouldCleanupSource = false;
 
   try {
+    if (!req.userId) {
+      return res.status(401).json({
+        error: 'Acesso não autorizado. Faça login para continuar.',
+        code: 'JOB_NOT_FOUND',
+        correlationId: getCorrelationId(res),
+      });
+    }
+
+    const existingAny = jobQueue.getRenderedClip(clipId);
+    if (existingAny && existingAny.userId && existingAny.userId !== req.userId) {
+      return res.status(404).json({
+        error: 'Corte não encontrado.',
+        code: 'JOB_NOT_FOUND',
+        correlationId: getCorrelationId(res),
+      });
+    }
+
     const {
       videoUrl,
       sourceFilePath,
@@ -520,6 +537,17 @@ cutRouter.get('/clips/:clipId/preview', async (req: Request, res: Response) => {
       return res.status(416).end();
     }
     const file = fs.createReadStream(filePath, { start: parsedRange.start, end: parsedRange.end });
+    file.on('error', (streamErr) => {
+      logger.error('[CutRoutes] Erro na leitura do preview de vídeo (Range)', streamErr, { clipId, userId: req.userId });
+      if (!res.headersSent) {
+        res.status(500).end();
+      } else {
+        res.destroy();
+      }
+    });
+    res.on('close', () => {
+      file.destroy();
+    });
     const head = {
       'Content-Range': `bytes ${parsedRange.start}-${parsedRange.end}/${fileSize}`,
       'Accept-Ranges': 'bytes',
@@ -529,13 +557,25 @@ cutRouter.get('/clips/:clipId/preview', async (req: Request, res: Response) => {
     res.writeHead(206, head);
     file.pipe(res);
   } else {
+    const file = fs.createReadStream(filePath);
+    file.on('error', (streamErr) => {
+      logger.error('[CutRoutes] Erro na leitura do preview de vídeo', streamErr, { clipId, userId: req.userId });
+      if (!res.headersSent) {
+        res.status(500).end();
+      } else {
+        res.destroy();
+      }
+    });
+    res.on('close', () => {
+      file.destroy();
+    });
     const head = {
       'Content-Length': fileSize,
       'Content-Type': 'video/mp4',
       'Accept-Ranges': 'bytes',
     };
     res.writeHead(200, head);
-    fs.createReadStream(filePath).pipe(res);
+    file.pipe(res);
   }
 });
 
@@ -1000,7 +1040,7 @@ cutRouter.post('/download-youtube-cut', renderRateLimiter, async (req: Request, 
     });
     rawSlicePath = sliceMeta.filePath;
 
-    const clipId = `cut_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const clipId = `cut_${Date.now()}_${crypto.randomBytes(8).toString('hex')}`;
     const outPath = path.join(CLIPS_DIR, `${clipId}.mp4`);
     const requestedDur = Math.max(1, intervalCheck.endSec! - intervalCheck.startSec!);
     const effectiveDur = Math.min(requestedDur, sliceMeta.duration);
@@ -1158,7 +1198,7 @@ cutRouter.post('/upload-and-cut-short', uploadRateLimiter, upload.single('video'
         );
       }
 
-      clipId = `up_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      clipId = `up_${Date.now()}_${crypto.randomBytes(8).toString('hex')}`;
       const outPath = path.join(CLIPS_DIR, `${clipId}.mp4`);
       const parsedFraming = parseJsonField<any>(framing);
 
@@ -1462,7 +1502,7 @@ cutRouter.post('/render-download-cut', uploadRateLimiter, upload.single('video')
       );
     }
 
-    const clipId = `local_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const clipId = `local_${Date.now()}_${crypto.randomBytes(8).toString('hex')}`;
     const outPath = path.join(CLIPS_DIR, `${clipId}.mp4`);
     const parsedFraming = parseJsonField<any>(framing);
 
