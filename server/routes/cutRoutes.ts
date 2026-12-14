@@ -909,13 +909,18 @@ cutRouter.post('/batch/:batchId/cancel', (req: Request, res: Response) => {
 cutRouter.post('/clips/bulk-download', async (req: Request, res: Response) => {
   try {
     const { cuts, videoTitle } = req.body;
-    if (!Array.isArray(cuts) || cuts.length === 0) {
+    if (
+      !Array.isArray(cuts) ||
+      cuts.length === 0 ||
+      cuts.length > 20 ||
+      !cuts.every((c) => c !== null && typeof c === 'object' && !Array.isArray(c))
+    ) {
       return sendErrorResponse(
         res,
         new AppError({
           code: 'INVALID_CUT_INTERVAL',
           statusCode: 400,
-          userMessage: 'Nenhum corte fornecido para empacotamento em ZIP.',
+          userMessage: 'Forneça entre 1 e 20 cortes válidos para empacotamento em ZIP.',
         }),
         'bulk-download',
         { userId: req.userId }

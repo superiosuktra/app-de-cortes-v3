@@ -356,38 +356,50 @@ export async function sendWebhookNotification({
   const results: { platform: string; success: boolean; error?: string }[] = [];
 
   // 1. Discord Webhook
-  if (webhooks.discordWebhookUrl && webhooks.discordWebhookUrl.startsWith('https://discord.com/api/webhooks/')) {
+  if (webhooks.discordWebhookUrl) {
     try {
-      const isTest = type === 'test';
-      const color = type === 'post_success' ? 0x10b981 : isTest ? 0x8b5cf6 : 0xec4899;
-      const titleText = isTest
-        ? '🔔 Teste de Conexão: Webhook Discord Configurado!'
-        : type === 'post_success'
-        ? `🚀 Corte Publicado com Sucesso no ${platform?.toUpperCase() || 'Social'}!`
-        : '✂️ Novo Corte Viral Renderizado e Pronto para Postar!';
+      const parsedDiscord = new URL(String(webhooks.discordWebhookUrl).trim());
+      const discordHost = parsedDiscord.hostname.toLowerCase();
+      const isValidDiscordHost = discordHost === 'discord.com' || discordHost === 'discordapp.com';
+      if (
+        parsedDiscord.protocol !== 'https:' ||
+        !isValidDiscordHost ||
+        !parsedDiscord.pathname.startsWith('/api/webhooks/')
+      ) {
+        results.push({ platform: 'discord', success: false, error: 'URL de Webhook Discord inválida.' });
+      } else {
+        const isTest = type === 'test';
+        const color = type === 'post_success' ? 0x10b981 : isTest ? 0x8b5cf6 : 0xec4899;
+        const titleText = isTest
+          ? '🔔 Teste de Conexão: Webhook Discord Configurado!'
+          : type === 'post_success'
+          ? `🚀 Corte Publicado com Sucesso no ${platform?.toUpperCase() || 'Social'}!`
+          : '✂️ Novo Corte Viral Renderizado e Pronto para Postar!';
 
-      const body = {
-        username: 'Viral Shorts Studio',
-        avatar_url: 'https://cdn-icons-png.flaticon.com/512/11516/11516766.png',
-        embeds: [
-          {
-            title: titleText,
-            description: `**Título:** ${title}\n${account ? `**Canal/Conta:** ${account}\n` : ''}${duration ? `**Duração:** ${duration}s\n` : ''}${videoUrl ? `**Link:** [Abrir Vídeo](${videoUrl})` : ''}`,
-            color,
-            timestamp: new Date().toISOString(),
-            footer: { text: 'AI Viral Shorts Cutter • Automação Contínua' },
-          },
-        ],
-      };
+        const body = {
+          username: 'Viral Shorts Studio',
+          avatar_url: 'https://cdn-icons-png.flaticon.com/512/11516/11516766.png',
+          embeds: [
+            {
+              title: titleText,
+              description: `**Título:** ${title}\n${account ? `**Canal/Conta:** ${account}\n` : ''}${duration ? `**Duração:** ${duration}s\n` : ''}${videoUrl ? `**Link:** [Abrir Vídeo](${videoUrl})` : ''}`,
+              color,
+              timestamp: new Date().toISOString(),
+              footer: { text: 'AI Viral Shorts Cutter • Automação Contínua' },
+            },
+          ],
+        };
 
-      await assertSafeOutboundUrl(webhooks.discordWebhookUrl);
-      const res = await safeFetch(webhooks.discordWebhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+        const safeDiscordUrl = parsedDiscord.toString();
+        await assertSafeOutboundUrl(safeDiscordUrl);
+        const res = await safeFetch(safeDiscordUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
 
-      results.push({ platform: 'discord', success: res.ok, error: res.ok ? undefined : `HTTP ${res.status}` });
+        results.push({ platform: 'discord', success: res.ok, error: res.ok ? undefined : `HTTP ${res.status}` });
+      }
     } catch (e: any) {
       results.push({ platform: 'discord', success: false, error: e.message });
     }
@@ -395,29 +407,34 @@ export async function sendWebhookNotification({
 
   // 2. Telegram Bot
   if (webhooks.telegramBotToken && webhooks.telegramChatId) {
-    try {
-      const msg =
-        `🔔 *AI Viral Shorts Studio*\n\n` +
-        `*${type === 'test' ? 'Teste de Notificação Concluído!' : type === 'post_success' ? '🚀 Publicado com Sucesso' : '✂️ Corte Pronto'}*\n` +
-        `• Título: ${title}\n` +
-        (account ? `• Conta: ${account}\n` : '') +
-        (platform ? `• Plataforma: ${platform}\n` : '') +
-        (videoUrl ? `• Link: ${videoUrl}\n` : '');
+    const cleanTelegramToken = String(webhooks.telegramBotToken).trim();
+    if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(cleanTelegramToken)) {
+      results.push({ platform: 'telegram', success: false, error: 'Token do bot Telegram inválido.' });
+    } else {
+      try {
+        const msg =
+          `🔔 *AI Viral Shorts Studio*\n\n` +
+          `*${type === 'test' ? 'Teste de Notificação Concluído!' : type === 'post_success' ? '🚀 Publicado com Sucesso' : '✂️ Corte Pronto'}*\n` +
+          `• Título: ${title}\n` +
+          (account ? `• Conta: ${account}\n` : '') +
+          (platform ? `• Plataforma: ${platform}\n` : '') +
+          (videoUrl ? `• Link: ${videoUrl}\n` : '');
 
-      const tgUrl = `https://api.telegram.org/bot${webhooks.telegramBotToken}/sendMessage`;
-      await assertSafeOutboundUrl(tgUrl);
-      const res = await safeFetch(tgUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: webhooks.telegramChatId,
-          text: msg,
-          parse_mode: 'Markdown',
-        }),
-      });
-      results.push({ platform: 'telegram', success: res.ok, error: res.ok ? undefined : `HTTP ${res.status}` });
-    } catch (e: any) {
-      results.push({ platform: 'telegram', success: false, error: e.message });
+        const tgUrl = `https://api.telegram.org/bot${cleanTelegramToken}/sendMessage`;
+        await assertSafeOutboundUrl(tgUrl);
+        const res = await safeFetch(tgUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: webhooks.telegramChatId,
+            text: msg,
+            parse_mode: 'Markdown',
+          }),
+        });
+        results.push({ platform: 'telegram', success: res.ok, error: res.ok ? undefined : `HTTP ${res.status}` });
+      } catch (e: any) {
+        results.push({ platform: 'telegram', success: false, error: e.message });
+      }
     }
   }
 
@@ -438,11 +455,18 @@ export async function verifyKwaiToken(token: string, userId?: string) {
 
   // If mock/bypass token is used in development/testing
   if (
+    cleanToken.startsWith('demo_') ||
     cleanToken.includes('bypass') ||
     cleanToken.includes('auto-recognized') ||
     cleanToken.startsWith('kwai_test_') ||
     cleanToken === 'kwai-bypass-active'
   ) {
+    if (process.env.NODE_ENV === 'production') {
+      return {
+        valid: false,
+        error: 'Tokens de demonstração ou bypass do Kwai são indisponíveis em produção.',
+      };
+    }
     const accountName = '@kwai_criador_pro';
     if (userId) {
       stateManager.updateCredentials(
@@ -531,11 +555,15 @@ export async function postToKwai({
 
   // If bypass or demo token
   if (
+    cleanToken.startsWith('demo_') ||
     cleanToken.includes('bypass') ||
     cleanToken.includes('auto-recognized') ||
     cleanToken.startsWith('kwai_test_') ||
     cleanToken === 'kwai-bypass-active'
   ) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Tokens de demonstração ou bypass do Kwai são indisponíveis em produção.');
+    }
     const videoId = `kwai_${Date.now()}`;
     const publishedUrl = `https://www.kwai.com/@cortes_virais/video/${videoId}`;
     return {
@@ -585,4 +613,3 @@ export async function postToKwai({
     throw new Error(`Falha ao publicar no Kwai: ${err.message}`, { cause: err });
   }
 }
-

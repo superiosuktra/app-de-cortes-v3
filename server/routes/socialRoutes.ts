@@ -17,6 +17,7 @@ import { stateManager } from '../services/stateService.js';
 import {
   normalizeSafeYouTubeUrl,
   validateCutInterval,
+  assertSafeOutboundUrl,
 } from '../middleware/security.js';
 import { getCorrelationId, sendErrorResponse } from '../utils/errors.js';
 
@@ -29,6 +30,9 @@ socialRouter.post('/post-social', async (req: Request, res: Response) => {
     if (!userId) {
       return res.status(401).json({ error: 'Acesso não autorizado. Faça login para continuar.' });
     }
+    let {
+      videoUrl,
+    } = req.body;
     const {
       platform,
       token,
@@ -39,7 +43,6 @@ socialRouter.post('/post-social', async (req: Request, res: Response) => {
       caption,
       tags: rawTags,
       privacy = 'public',
-      videoUrl,
       startTime,
       endTime,
       format,
@@ -60,6 +63,7 @@ socialRouter.post('/post-social', async (req: Request, res: Response) => {
       if (!safe) {
         return res.status(400).json({ error: 'URL do vídeo é inválida.' });
       }
+      videoUrl = safe.canonicalUrl;
     }
     if (startTime && endTime) {
       const interval = validateCutInterval(startTime, endTime, 300);
@@ -218,13 +222,34 @@ socialRouter.post('/post-youtube', async (req: Request, res: Response) => {
     if (!userId) {
       return res.status(401).json({ error: 'Acesso não autorizado. Faça login para continuar.' });
     }
-    const { accessToken, refreshToken, clientId, clientSecret, title, description, tags: ytTags, privacy = 'private', hook, videoUrl, startTime, endTime, format } = req.body;
+    let { videoUrl } = req.body;
+    const {
+      accessToken,
+      refreshToken,
+      clientId,
+      clientSecret,
+      title,
+      description,
+      tags: ytTags,
+      privacy = 'private',
+      hook,
+      startTime,
+      endTime,
+      format,
+      framing,
+      subtitles,
+      teaserOffsetSec,
+      teaserDurationSec,
+      teaserText,
+      partBadge,
+    } = req.body;
 
     if (videoUrl) {
       const safe = normalizeSafeYouTubeUrl(videoUrl);
       if (!safe) {
         return res.status(400).json({ error: 'URL do vídeo é inválida.' });
       }
+      videoUrl = safe.canonicalUrl;
     }
     if (startTime && endTime) {
       const interval = validateCutInterval(startTime, endTime, 300);
@@ -243,10 +268,24 @@ socialRouter.post('/post-youtube', async (req: Request, res: Response) => {
     const isMaskedAt = !rawAt || rawAt.startsWith('***') || rawAt.includes('••••');
     let tokenToUse = (isMaskedAt ? serverCreds.youtube.accessToken : rawAt || '').trim();
 
-    if (tokenToUse.startsWith('demo_') || tokenToUse === 'demo-youtube-token') {
+    if (
+      tokenToUse.startsWith('demo_') ||
+      tokenToUse === 'demo-youtube-token' ||
+      tokenToUse.startsWith('bypass')
+    ) {
       if (process.env.NODE_ENV === 'production') {
         return res.status(403).json({ error: 'Modo de demonstração indisponível em ambiente de produção.' });
       }
+      return res.json({
+        success: true,
+        platform: 'youtube',
+        account: 'Canal Demo (Modo Teste)',
+        channelTitle: 'Canal Demo (Modo Teste)',
+        videoId: `demo_yt_${Date.now()}`,
+        videoUrl: 'https://youtube.com/shorts/demo_yt_video_123',
+        message: `[Modo Demonstração] Publicação transmitida para YouTube Shorts no canal de teste com visibilidade "${privacy}".`,
+        publishedAt: new Date().toISOString(),
+      });
     }
 
     const rawRt = (refreshToken || '').trim();
@@ -288,6 +327,12 @@ socialRouter.post('/post-youtube', async (req: Request, res: Response) => {
       startTime,
       endTime,
       format,
+      framing,
+      subtitles,
+      teaserOffsetSec,
+      teaserDurationSec,
+      teaserText,
+      partBadge,
       userId,
     });
 
@@ -578,8 +623,24 @@ socialRouter.post('/post-kwai', async (req: Request, res: Response) => {
       return res.status(401).json({ error: 'Acesso não autorizado.' });
     }
     const serverCreds = stateManager.getCredentials(userId);
-    const { token, title, caption, videoUrl } = req.body;
-    const cleanToken = (token || serverCreds.kwai?.accessToken || '').trim();
+    const { token, title, caption, videoUrl: rawVideoUrl } = req.body;
+    let videoUrl = rawVideoUrl;
+    if (videoUrl) {
+      const safeYt = normalizeSafeYouTubeUrl(String(videoUrl));
+      if (safeYt) {
+        videoUrl = safeYt.canonicalUrl;
+      } else {
+        try {
+          const parsedUrl = await assertSafeOutboundUrl(String(videoUrl));
+          videoUrl = parsedUrl.toString();
+        } catch {
+          return res.status(400).json({ error: 'URL do vídeo é inválida.' });
+        }
+      }
+    }
+    const rawIncomingToken = String(token || '').trim();
+    const isMaskedToken = !rawIncomingToken || rawIncomingToken.startsWith('***') || rawIncomingToken.includes('••••');
+    const cleanToken = ((isMaskedToken ? serverCreds.kwai?.accessToken : rawIncomingToken) || '').trim();
     if (!cleanToken) {
       return res.status(400).json({ error: 'Token do Kwai não configurado.' });
     }
@@ -662,13 +723,25 @@ socialRouter.post('/auth/google/quick-connect', async (req: Request, res: Respon
       });
       if (refreshed.success) {
         const latest = stateManager.getCredentials(userId).youtube;
+        const channelTitle = latest.channelTitle || refreshed.channelName || '';
+        const customUrl = latest.customUrl || refreshed.customUrl || '';
+        const avatar = latest.avatar || refreshed.avatar || '';
+        const verifiedAt = latest.verifiedAt || new Date().toLocaleTimeString('pt-BR');
         return res.json({
           success: true,
           status: latest.status,
-          channelName: latest.channelTitle || refreshed.channelName,
-          avatar: latest.avatar || refreshed.avatar,
-          customUrl: latest.customUrl || refreshed.customUrl,
-          message: `Canal "${latest.channelTitle || refreshed.channelName}" reconectado automaticamente com 1 clique!`,
+          channelName: channelTitle,
+          avatar,
+          customUrl,
+          youtube: {
+            status: 'connected' as const,
+            channelTitle,
+            customUrl,
+            avatar,
+            verifiedAt,
+            hasRefreshToken: true,
+          },
+          message: `Canal "${channelTitle}" reconectado automaticamente com 1 clique!`,
         });
       }
     }
@@ -687,12 +760,24 @@ socialRouter.post('/auth/google/quick-connect', async (req: Request, res: Respon
         const exchanged = await exchangeYouTubeAuthCode({ code: codeOrToken, userId });
         if (exchanged.success) {
           const latest = stateManager.getCredentials(userId).youtube;
+          const channelTitle = latest.channelTitle || exchanged.channelName || '';
+          const customUrl = latest.customUrl || exchanged.customUrl || '';
+          const avatar = latest.avatar || exchanged.avatar || '';
+          const verifiedAt = latest.verifiedAt || new Date().toLocaleTimeString('pt-BR');
           return res.json({
             success: true,
             status: latest.status,
-            channelName: latest.channelTitle || exchanged.channelName,
-            avatar: latest.avatar || exchanged.avatar,
-            customUrl: latest.customUrl || exchanged.customUrl,
+            channelName: channelTitle,
+            avatar,
+            customUrl,
+            youtube: {
+              status: 'connected' as const,
+              channelTitle,
+              customUrl,
+              avatar,
+              verifiedAt,
+              hasRefreshToken: Boolean(latest.refreshToken || exchanged.refreshToken),
+            },
             message: exchanged.message,
           });
         }
@@ -706,13 +791,25 @@ socialRouter.post('/auth/google/quick-connect', async (req: Request, res: Respon
         const refreshed = await refreshYouTubeToken({ refreshToken: codeOrToken, userId });
         if (refreshed.success) {
           const latest = stateManager.getCredentials(userId).youtube;
+          const channelTitle = latest.channelTitle || refreshed.channelName || '';
+          const customUrl = latest.customUrl || refreshed.customUrl || '';
+          const avatar = latest.avatar || refreshed.avatar || '';
+          const verifiedAt = latest.verifiedAt || new Date().toLocaleTimeString('pt-BR');
           return res.json({
             success: true,
             status: latest.status,
-            channelName: latest.channelTitle || refreshed.channelName,
-            avatar: latest.avatar || refreshed.avatar,
-            customUrl: latest.customUrl || refreshed.customUrl,
-            message: `Canal "${latest.channelTitle || refreshed.channelName}" conectado permanentemente!`,
+            channelName: channelTitle,
+            avatar,
+            customUrl,
+            youtube: {
+              status: 'connected' as const,
+              channelTitle,
+              customUrl,
+              avatar,
+              verifiedAt,
+              hasRefreshToken: true,
+            },
+            message: `Canal "${channelTitle}" conectado permanentemente!`,
           });
         }
       }
@@ -778,4 +875,3 @@ socialRouter.post('/webhook/test', async (req: Request, res: Response) => {
     return res.status(500).json({ error: err.message || 'Erro ao testar Webhook.' });
   }
 });
-
