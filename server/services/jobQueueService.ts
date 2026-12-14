@@ -602,6 +602,22 @@ class JobQueueService {
           progress: Math.floor((idx / total) * 100),
         });
 
+        const existingClip = this.getRenderedClip(cut.id);
+        if (existingClip && existingClip.userId && job.userId && existingClip.userId !== job.userId) {
+          failed++;
+          job.clipData = job.clipData || {};
+          job.clipData[cut.id] = {
+            error: 'Identificador de corte indisponível.',
+            code: 'JOB_NOT_FOUND',
+          };
+          this.updateJob(jobId, {
+            completedItems: completed,
+            failedItems: failed,
+            progress: Math.floor(((idx + 1) / total) * 100),
+          });
+          continue;
+        }
+
         const outPath = path.join(CLIPS_DIR, `${cut.id}.mp4`);
         await ffmpegConcurrencyLimit(async () => {
           if (this.isJobCancelled(job)) return;
