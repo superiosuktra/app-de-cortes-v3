@@ -590,112 +590,120 @@ class JobQueueService {
       const total = cuts.length;
       let completed = 0;
       let failed = 0;
+      let processed = 0;
       const sourceOffsetSec = job.sourceOffsetSec || 0;
 
-      for (let idx = 0; idx < cuts.length; idx++) {
-        if (this.isJobCancelled(job)) break;
-        const cut = cuts[idx];
-        const safeTitle = String(cut.title || `Corte ${idx + 1}`);
-        const stepMsg = `Renderizando corte ${idx + 1} de ${total}: "${safeTitle.slice(0, 30)}..."`;
-        this.updateJob(jobId, {
-          currentStep: stepMsg,
-          progress: Math.floor((idx / total) * 100),
-        });
+      await Promise.all(
+        cuts.map((cut, index) =>
+          ffmpegConcurrencyLimit(async () => {
+            if (this.isJobCancelled(job)) return;
 
-        const existingClip = this.getRenderedClip(cut.id);
-        if (existingClip && existingClip.userId && job.userId && existingClip.userId !== job.userId) {
-          failed++;
-          job.clipData = job.clipData || {};
-          job.clipData[cut.id] = {
-            error: 'Identificador de corte indisponível.',
-            code: 'JOB_NOT_FOUND',
-          };
-          this.updateJob(jobId, {
-            completedItems: completed,
-            failedItems: failed,
-            progress: Math.floor(((idx + 1) / total) * 100),
-          });
-          continue;
-        }
-
-        const outPath = path.join(CLIPS_DIR, `${cut.id}.mp4`);
-        await ffmpegConcurrencyLimit(async () => {
-          if (this.isJobCancelled(job)) return;
-          try {
-            const origStart = parseTimeToSeconds(cut.startTime);
-            const renderPromise = renderClip({
-              sourcePath: sourceVideoPath,
-              startTime: cut.startTime,
-              endTime: cut.endTime,
-              clipId: cut.id,
-              outputPath: outPath,
-              sourceStartOffsetSec: sourceOffsetSec,
-              originalCutStartSec: Number.isFinite(origStart) ? origStart : 0,
-              format: cut.recommendedFormat || 'speaker_center',
-              subtitleTheme: cut.subtitleTheme || 'none',
-              overlayTitle: safeTitle,
-              hook: cut.hook,
-              framing: cut.framing as any,
-              subtitles: cut.overlaySubtitlesSample,
-              teaserOffsetSec: cut.teaserOffsetSec,
-              teaserDurationSec: cut.teaserDurationSec,
-              teaserText: cut.teaserText,
-              removeSilence: Boolean(cut.removeSilence),
+            const safeTitle = String(cut.title || `Corte ${index + 1}`);
+            const stepMsg = `Renderizando corte ${index + 1} de ${total}: "${safeTitle.slice(0, 30)}..."`;
+            this.updateJob(jobId, {
+              currentStep: stepMsg,
+              progress: Math.floor((processed / total) * 100),
             });
 
-            let timeoutTimer: NodeJS.Timeout;
-            const timeoutPromise = new Promise<never>((_, reject) => {
-              timeoutTimer = setTimeout(() => {
-                reject(
-                  new AppError({
-                    code: 'FFMPEG_FAILED',
-                    statusCode: 500,
-                    userMessage: `Timeout na renderização do corte ${cut.id} (300s).`,
-                  })
-                );
-              }, 300_000);
-            });
-
-            const result = await Promise.race([renderPromise, timeoutPromise]).finally(() => {
-              clearTimeout(timeoutTimer);
-            });
-
-            if (this.isJobCancelled(job)) {
-              if (fs.existsSync(outPath)) {
-                try { fs.unlinkSync(outPath); } catch {}
+            const existingClip = this.getRenderedClip(cut.id);
+            if (existingClip && existingClip.userId && job.userId && existingClip.userId !== job.userId) {
+              failed++;
+              processed++;
+              job.clipData = job.clipData || {};
+              job.clipData[cut.id] = {
+                error: 'Identificador de corte indisponível.',
+                code: 'JOB_NOT_FOUND',
+              };
+              if (!this.isJobCancelled(job)) {
+                this.updateJob(jobId, {
+                  completedItems: completed,
+                  failedItems: failed,
+                  progress: Math.floor((processed / total) * 100),
+                });
               }
               return;
             }
 
-            this.registerRenderedClip(cut.id, result.outputPath, result.duration, result.fileSize, job.userId);
+            const outPath = path.join(CLIPS_DIR, `${cut.id}.mp4`);
+            try {
+              const origStart = parseTimeToSeconds(cut.startTime);
+              const renderPromise = renderClip({
+                sourcePath: sourceVideoPath,
+                startTime: cut.startTime,
+                endTime: cut.endTime,
+                clipId: cut.id,
+                outputPath: outPath,
+                sourceStartOffsetSec: sourceOffsetSec,
+                originalCutStartSec: Number.isFinite(origStart) ? origStart : 0,
+                format: cut.recommendedFormat || 'speaker_center',
+                subtitleTheme: cut.subtitleTheme || 'none',
+                overlayTitle: safeTitle,
+                hook: cut.hook,
+                framing: cut.framing as any,
+                subtitles: cut.overlaySubtitlesSample,
+                teaserOffsetSec: cut.teaserOffsetSec,
+                teaserDurationSec: cut.teaserDurationSec,
+                teaserText: cut.teaserText,
+                removeSilence: Boolean(cut.removeSilence),
+              });
 
-            completed++;
-            job.clipData = job.clipData || {};
-            job.clipData[cut.id] = {
-              previewUrl: `/api/clips/${cut.id}/preview`,
-              downloadUrl: `/api/clips/${cut.id}/download`,
-              fileSize: result.fileSize,
-            };
-          } catch (renderErr: any) {
-            logger.error(`[JobQueue] Falha no corte ${cut.id}`, renderErr, { jobId, clipId: cut.id, userId: job.userId });
-            if (fs.existsSync(outPath)) {
-              try { fs.unlinkSync(outPath); } catch {}
+              let timeoutTimer: NodeJS.Timeout;
+              const timeoutPromise = new Promise<never>((_, reject) => {
+                timeoutTimer = setTimeout(() => {
+                  reject(
+                    new AppError({
+                      code: 'FFMPEG_FAILED',
+                      statusCode: 500,
+                      userMessage: `Timeout na renderização do corte ${cut.id} (300s).`,
+                    })
+                  );
+                }, 300_000);
+              });
+
+              const result = await Promise.race([renderPromise, timeoutPromise]).finally(() => {
+                clearTimeout(timeoutTimer);
+              });
+
+              if (this.isJobCancelled(job)) {
+                if (fs.existsSync(outPath)) {
+                  try { fs.unlinkSync(outPath); } catch {}
+                }
+                return;
+              }
+
+              this.registerRenderedClip(cut.id, result.outputPath, result.duration, result.fileSize, job.userId);
+
+              completed++;
+              job.clipData = job.clipData || {};
+              job.clipData[cut.id] = {
+                previewUrl: `/api/clips/${cut.id}/preview`,
+                downloadUrl: `/api/clips/${cut.id}/download`,
+                fileSize: result.fileSize,
+              };
+            } catch (renderErr: any) {
+              logger.error(`[JobQueue] Falha no corte ${cut.id}`, renderErr, { jobId, clipId: cut.id, userId: job.userId });
+              if (fs.existsSync(outPath)) {
+                try { fs.unlinkSync(outPath); } catch {}
+              }
+              failed++;
+              job.clipData = job.clipData || {};
+              job.clipData[cut.id] = {
+                error: renderErr instanceof AppError ? renderErr.userMessage : renderErr?.message || 'Falha na renderização FFmpeg',
+                code: renderErr instanceof AppError ? renderErr.code : 'FFMPEG_FAILED',
+              };
             }
-            failed++;
-            job.clipData = job.clipData || {};
-            job.clipData[cut.id] = {
-              error: renderErr instanceof AppError ? renderErr.userMessage : renderErr?.message || 'Falha na renderização FFmpeg',
-              code: renderErr instanceof AppError ? renderErr.code : 'FFMPEG_FAILED',
-            };
-          }
-        });
 
-        this.updateJob(jobId, {
-          completedItems: completed,
-          failedItems: failed,
-          progress: Math.floor(((idx + 1) / total) * 100),
-        });
-      }
+            processed++;
+            if (!this.isJobCancelled(job)) {
+              this.updateJob(jobId, {
+                completedItems: completed,
+                failedItems: failed,
+                progress: Math.floor((processed / total) * 100),
+              });
+            }
+          })
+        )
+      );
 
       if (this.isJobCancelled(job)) return;
 
@@ -820,11 +828,22 @@ class JobQueueService {
       }
     }
 
-    // Clean expired rendered clip metadata entries (only delete files inside CLIPS_DIR/TEMP_DIR if expired)
+    // Clean expired rendered clip metadata entries (only delete .mp4 files strictly inside CLIPS_DIR/TEMP_DIR)
     let clipsChanged = false;
     for (const [cid, meta] of this.clipMetadata.entries()) {
       const createdMs = Date.parse(meta.createdAt) || 0;
       if (createdMs > 0 && now - createdMs > maxAgeMs * 24) {
+        if (
+          meta.filePath &&
+          meta.filePath.toLowerCase().endsWith('.mp4') &&
+          (isPathInsideDir(meta.filePath, CLIPS_DIR) || isPathInsideDir(meta.filePath, TEMP_DIR)) &&
+          fs.existsSync(meta.filePath)
+        ) {
+          try {
+            fs.unlinkSync(meta.filePath);
+            expiredFiles++;
+          } catch {}
+        }
         this.clipMetadata.delete(cid);
         clipsChanged = true;
         try {

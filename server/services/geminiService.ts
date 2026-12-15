@@ -89,8 +89,9 @@ async function generateWithOllama(
   prompt: string,
   system?: string
 ): Promise<string> {
+  const allowLocalNetwork = process.env.NODE_ENV !== 'production';
   const rawEndpoint = (endpoint || 'http://localhost:11434').trim().replace(/\/$/, '');
-  const parsedUrl = await assertSafeOutboundUrl(rawEndpoint);
+  const parsedUrl = await assertSafeOutboundUrl(rawEndpoint, { allowLocalNetwork });
 
   const cleanModel = model || 'llama3:8b';
   const fullPrompt = system
@@ -111,6 +112,7 @@ async function generateWithOllama(
         format: 'json',
       }),
       signal: controller.signal,
+      allowLocalNetwork,
     });
     clearTimeout(timeoutId);
     if (!res.ok) {
@@ -1653,4 +1655,3 @@ Responda diretamente com a legenda formatada pronta para publicação.
 
   return response.text?.trim() || '';
 }
-
