@@ -3,7 +3,7 @@ import { Header } from './components/Header';
 import { AutoBotStatus } from './components/AutoPostQueueManager';
 import { VideoInfo, ViralCut, SavedCut, PlatformCredentials, QueueItem, AutoPostSettings, SocialPlatform, AuthUser } from './types';
 import { fetchJson, getAuthToken, setAuthToken, authFetch, formatBackendErrorMessage } from './utils/api';
-import { Flame, Sparkles, Scissors, Share2, Compass, ShieldCheck, Key, Zap, Settings } from 'lucide-react';
+import { Flame } from 'lucide-react';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { GoogleLoginGate } from './components/GoogleLoginGate';
 import { TabLoadingSkeleton } from './components/common/LoadingSkeleton';
@@ -395,9 +395,159 @@ export default function App() {
     autoPostSettingsRef.current = autoPostSettings;
   }, [autoPostSettings]);
 
+  const isLegacyRandomCut = (item: any): boolean => {
+    if (!item) return false;
+    const cid = String(item.cutId || item.id || '');
+    const title = String(item.cutTitle || item.title || '');
+    if (cid.includes('cut-demo-')) return true;
+    if (title.includes('(CO ') || title === 'A ILUSÃO DA MOTIVAÇÃO 🧠') return true;
+    if (item.startTime === '00:15' && item.endTime === '00:55') return true;
+    return false;
+  };
+
+  const clearUserLocalStorage = () => {
+    try {
+      localStorage.removeItem(STORAGE_SAVED_CUTS_KEY);
+      localStorage.removeItem(STORAGE_QUEUE_KEY);
+      localStorage.removeItem(STORAGE_EDIT_CUTS_KEY);
+      localStorage.removeItem(STORAGE_QUEUE_SETTINGS_KEY);
+      localStorage.removeItem(STORAGE_CREDENTIALS_KEY);
+      localStorage.removeItem('viral_shorts_platform_tokens_v1');
+    } catch {}
+  };
+
+  const hydrateAuthenticatedUserState = async (fromFreshLogin: boolean) => {
+    initialLoadDone.current = false;
+
+    if (fromFreshLogin) {
+      setSavedCuts([]);
+      setQueue([]);
+      queueRef.current = [];
+      setViralCuts([]);
+      setSelectedCut(null);
+      setAutoPostSettings(DEFAULT_AUTO_POST_SETTINGS);
+      autoPostSettingsRef.current = DEFAULT_AUTO_POST_SETTINGS;
+      setCredentials(INITIAL_CREDENTIALS);
+      credentialsRef.current = INITIAL_CREDENTIALS;
+      setLastSavedAt(null);
+    } else {
+      // Same-session page refresh: seed from localStorage cache first, then reconcile with server
+      try {
+        const storedEditCuts = localStorage.getItem(STORAGE_EDIT_CUTS_KEY);
+        if (storedEditCuts !== null) {
+          const parsedEditCuts = JSON.parse(storedEditCuts);
+          if (Array.isArray(parsedEditCuts)) {
+            setViralCuts(parsedEditCuts);
+            setSelectedCut(parsedEditCuts[0] || null);
+          }
+        }
+
+        const storedSaved = localStorage.getItem(STORAGE_SAVED_CUTS_KEY);
+        if (storedSaved !== null) {
+          const parsedSaved = JSON.parse(storedSaved).filter((c: any) => !isLegacyRandomCut(c));
+          setSavedCuts(parsedSaved);
+        }
+
+        const storedQueue = localStorage.getItem(STORAGE_QUEUE_KEY);
+        if (storedQueue !== null) {
+          const parsedQ = sanitizeRecoveredQueue(
+            JSON.parse(storedQueue).filter((q: any) => q.status === 'published' || !isLegacyRandomCut(q))
+          );
+          setQueue(parsedQ);
+          queueRef.current = parsedQ;
+        }
+
+        const storedQueueSettings = localStorage.getItem(STORAGE_QUEUE_SETTINGS_KEY);
+        if (storedQueueSettings) {
+          const parsedSettings = JSON.parse(storedQueueSettings);
+          if (parsedSettings.intervalMinutes === 30 || parsedSettings.intervalMinutes === 15) {
+            parsedSettings.intervalMinutes = 5;
+          }
+          setAutoPostSettings(parsedSettings);
+          autoPostSettingsRef.current = parsedSettings;
+        }
+
+        const storedCreds = localStorage.getItem(STORAGE_CREDENTIALS_KEY);
+        if (storedCreds) {
+          const mergedCreds = { ...INITIAL_CREDENTIALS, ...JSON.parse(storedCreds) };
+          setCredentials(mergedCreds);
+          credentialsRef.current = mergedCreds;
+        }
+      } catch (e) {
+        console.warn('Failed to load cached storage items:', e);
+      }
+    }
+
+    try {
+      const res = await fetchJson<any>('/api/storage/state');
+      if (res.ok && res.data?.success && res.data?.state) {
+        const st = res.data.state;
+        if (st.lastUpdated) {
+          setLastSavedAt(st.lastUpdated);
+        }
+        if (Array.isArray(st.savedCuts)) {
+          setSavedCuts(st.savedCuts.filter((c: any) => !isLegacyRandomCut(c)));
+        } else if (fromFreshLogin) {
+          setSavedCuts([]);
+        }
+
+        if (Array.isArray(st.queue)) {
+          const cleanQueue = sanitizeRecoveredQueue(
+            st.queue.filter((q: any) => q.status === 'published' || !isLegacyRandomCut(q))
+          );
+          setQueue(cleanQueue);
+          queueRef.current = cleanQueue;
+        } else if (fromFreshLogin) {
+          setQueue([]);
+          queueRef.current = [];
+        }
+
+        if (Array.isArray(st.viralCuts)) {
+          setViralCuts(st.viralCuts);
+          setSelectedCut(st.viralCuts[0] || null);
+        } else if (fromFreshLogin) {
+          setViralCuts([]);
+          setSelectedCut(null);
+        }
+
+        if (st.autoPostSettings) {
+          const loadedSettings = { ...DEFAULT_AUTO_POST_SETTINGS, ...st.autoPostSettings };
+          if (loadedSettings.intervalMinutes === 30 || loadedSettings.intervalMinutes === 15) {
+            loadedSettings.intervalMinutes = 5;
+          }
+          setAutoPostSettings(loadedSettings);
+          autoPostSettingsRef.current = loadedSettings;
+        } else if (fromFreshLogin) {
+          setAutoPostSettings(DEFAULT_AUTO_POST_SETTINGS);
+          autoPostSettingsRef.current = DEFAULT_AUTO_POST_SETTINGS;
+        }
+
+        if (st.credentials) {
+          const merged: PlatformCredentials = {
+            ...INITIAL_CREDENTIALS,
+            ...st.credentials,
+            youtube: { ...INITIAL_CREDENTIALS.youtube, ...st.credentials.youtube },
+            instagram: { ...INITIAL_CREDENTIALS.instagram, ...st.credentials.instagram },
+            tiktok: { ...INITIAL_CREDENTIALS.tiktok, ...st.credentials.tiktok },
+            kwai: { ...INITIAL_CREDENTIALS.kwai!, ...st.credentials.kwai },
+            aiConfig: { ...INITIAL_CREDENTIALS.aiConfig!, ...st.credentials.aiConfig },
+          };
+          setCredentials(merged);
+          credentialsRef.current = merged;
+        } else if (fromFreshLogin) {
+          setCredentials(INITIAL_CREDENTIALS);
+          credentialsRef.current = INITIAL_CREDENTIALS;
+        }
+      }
+    } catch (err) {
+      console.warn('Erro ao carregar estado do usuário:', err);
+    } finally {
+      initialLoadDone.current = true;
+    }
+  };
+
   // 1. Check active user session on startup
   useEffect(() => {
-    // Detect return from OAuth popup redirect
     if (typeof window !== 'undefined' && window.opener && window.location.search.includes('auth=success')) {
       try {
         window.opener.postMessage({ type: 'GOOGLE_AUTH_SUCCESS' }, window.location.origin);
@@ -411,6 +561,7 @@ export default function App() {
         const res = await fetchJson<{ authenticated: boolean; user: AuthUser | null }>('/api/auth/me');
         if (res.ok && res.data.authenticated && res.data.user) {
           setCurrentUser(res.data.user);
+          await hydrateAuthenticatedUserState(false);
         } else {
           setCurrentUser(null);
         }
@@ -424,201 +575,43 @@ export default function App() {
   }, []);
 
   const handleLoginSuccess = (user: AuthUser, token: string) => {
-    setCurrentUser(user);
+    clearUserLocalStorage();
     setAuthToken(token);
-    // Fetch state for this user from backend
-    fetchJson<any>('/api/storage/state')
-      .then((res) => {
-        if (res.ok && res.data?.success && res.data?.state) {
-          const st = res.data.state;
-          if (st.lastUpdated) {
-            setLastSavedAt(st.lastUpdated);
-          }
-          if (Array.isArray(st.savedCuts)) {
-            setSavedCuts(st.savedCuts);
-          }
-          if (Array.isArray(st.queue)) {
-            setQueue(sanitizeRecoveredQueue(st.queue));
-          }
-          if (Array.isArray(st.viralCuts)) {
-            setViralCuts(st.viralCuts);
-            setSelectedCut(st.viralCuts[0] || null);
-          }
-          if (st.autoPostSettings) {
-            setAutoPostSettings(st.autoPostSettings);
-          }
-          if (st.credentials) {
-            setCredentials((prev) => ({
-              ...prev,
-              ...st.credentials,
-              youtube: { ...prev.youtube, ...st.credentials.youtube },
-              instagram: { ...prev.instagram, ...st.credentials.instagram },
-              tiktok: { ...prev.tiktok, ...st.credentials.tiktok },
-              kwai: { ...prev.kwai, ...st.credentials.kwai },
-            }));
-          }
-        }
-      })
-      .catch((err) => console.warn('Erro ao carregar estado do usuário:', err));
+    setCurrentUser(user);
+    void hydrateAuthenticatedUserState(true);
   };
 
   const handleLogout = async () => {
+    initialLoadDone.current = false;
     try {
       await fetchJson('/api/auth/logout', { method: 'POST' });
     } catch {}
     setAuthToken(null);
     setCurrentUser(null);
-    localStorage.removeItem(STORAGE_CREDENTIALS_KEY);
-    localStorage.removeItem('viral_shorts_platform_tokens_v1');
+    clearUserLocalStorage();
     setCredentials(INITIAL_CREDENTIALS);
+    credentialsRef.current = INITIAL_CREDENTIALS;
+    setSavedCuts([]);
+    setQueue([]);
+    queueRef.current = [];
+    setViralCuts([]);
+    setSelectedCut(null);
+    setAutoPostSettings(DEFAULT_AUTO_POST_SETTINGS);
+    autoPostSettingsRef.current = DEFAULT_AUTO_POST_SETTINGS;
+    setVideoUrl('');
+    setVideoInfo(null);
+    setTranscript('');
+    setLastSavedAt(null);
   };
 
-  // Load saved cuts, edit cuts, queue, settings and credentials from localStorage AND disk backend
+  // Automatic Background Persistence to Disk and LocalStorage (ONLY when authenticated & hydrated)
   useEffect(() => {
-    const isLegacyRandomCut = (item: any): boolean => {
-      if (!item) return false;
-      const cid = String(item.cutId || item.id || '');
-      const title = String(item.cutTitle || item.title || '');
-      if (cid.includes('cut-demo-')) return true;
-      if (title.includes('(CO ') || title === 'A ILUSÃO DA MOTIVAÇÃO 🧠') return true;
-      if (item.startTime === '00:15' && item.endTime === '00:55') return true;
-      return false;
-    };
-
-    try {
-      // Load editing cuts queue
-      const storedEditCuts = localStorage.getItem(STORAGE_EDIT_CUTS_KEY);
-      if (storedEditCuts !== null) {
-        const parsedEditCuts = JSON.parse(storedEditCuts);
-        if (Array.isArray(parsedEditCuts)) {
-          setViralCuts(parsedEditCuts);
-          setSelectedCut(parsedEditCuts[0] || null);
-        }
-      }
-
-      const stored = localStorage.getItem(STORAGE_SAVED_CUTS_KEY);
-      if (stored !== null) {
-        const parsed = JSON.parse(stored).filter((c: any) => !isLegacyRandomCut(c));
-        setSavedCuts(parsed);
-      } else {
-        setSavedCuts([]);
-      }
-
-      // Load queue
-      const storedQueue = localStorage.getItem(STORAGE_QUEUE_KEY);
-      if (storedQueue !== null) {
-        const parsedQ = sanitizeRecoveredQueue(
-          JSON.parse(storedQueue).filter((q: any) => q.status === 'published' || !isLegacyRandomCut(q))
-        );
-        setQueue(parsedQ);
-      } else {
-        setQueue([]);
-      }
-
-      // Load auto post settings
-      const storedQueueSettings = localStorage.getItem(STORAGE_QUEUE_SETTINGS_KEY);
-      if (storedQueueSettings) {
-        const parsedSettings = JSON.parse(storedQueueSettings);
-        if (parsedSettings.intervalMinutes === 30 || parsedSettings.intervalMinutes === 15) {
-          parsedSettings.intervalMinutes = 5;
-        }
-        setAutoPostSettings(parsedSettings);
-      }
-
-      // Load credentials and unify with tokens storage
-      const storedCreds = localStorage.getItem(STORAGE_CREDENTIALS_KEY);
-      const storedTokens = localStorage.getItem('viral_shorts_platform_tokens_v1');
-      let mergedCreds: PlatformCredentials = INITIAL_CREDENTIALS;
-      if (storedCreds) {
-        try {
-          mergedCreds = { ...INITIAL_CREDENTIALS, ...JSON.parse(storedCreds) };
-        } catch (e) {
-          console.warn('Failed to parse stored credentials:', e);
-        }
-      }
-      if (storedTokens) {
-        try {
-          const t = JSON.parse(storedTokens);
-          if (t.youtube && !mergedCreds.youtube?.accessToken) {
-            mergedCreds.youtube = { ...mergedCreds.youtube, accessToken: t.youtube, status: 'connected' };
-          }
-          if (t.instagram && !mergedCreds.instagram?.accessToken) {
-            mergedCreds.instagram = { ...mergedCreds.instagram, accessToken: t.instagram, status: 'connected' };
-          }
-          if (t.tiktok && !mergedCreds.tiktok?.accessToken) {
-            mergedCreds.tiktok = { ...mergedCreds.tiktok, accessToken: t.tiktok, status: 'connected' };
-          }
-        } catch (e) {
-          console.warn('Failed to parse stored tokens:', e);
-        }
-      }
-      setCredentials(mergedCreds);
-
-      // Fetch persistent backend storage to restore state across restarts/browsers
-      fetchJson<any>('/api/storage/state')
-        .then((res) => {
-          if (res.ok && res.data?.success && res.data?.state) {
-            const st = res.data.state;
-            if (st.lastUpdated) {
-              setLastSavedAt(st.lastUpdated);
-            }
-            if (Array.isArray(st.savedCuts)) {
-              const cleanSaved = st.savedCuts.filter((c: any) => !isLegacyRandomCut(c));
-              if (cleanSaved.length > 0 || stored === '[]') {
-                setSavedCuts(cleanSaved);
-              }
-            }
-            if (Array.isArray(st.queue)) {
-              const cleanQueue = sanitizeRecoveredQueue(
-                st.queue.filter((q: any) => q.status === 'published' || !isLegacyRandomCut(q))
-              );
-              if (cleanQueue.length > 0 || storedQueue === '[]') {
-                setQueue(cleanQueue);
-              }
-            }
-            if (Array.isArray(st.viralCuts)) {
-              if (st.viralCuts.length > 0 || storedEditCuts === '[]') {
-                setViralCuts(st.viralCuts);
-                setSelectedCut(st.viralCuts[0] || null);
-              }
-            }
-            if (st.autoPostSettings) {
-              const loadedSettings = { ...st.autoPostSettings };
-              if (loadedSettings.intervalMinutes === 30 || loadedSettings.intervalMinutes === 15) {
-                loadedSettings.intervalMinutes = 5;
-              }
-              setAutoPostSettings(loadedSettings);
-            }
-            if (st.credentials) {
-              setCredentials((prev) => ({
-                ...prev,
-                ...st.credentials,
-                youtube: { ...prev.youtube, ...st.credentials.youtube },
-                instagram: { ...prev.instagram, ...st.credentials.instagram },
-                tiktok: { ...prev.tiktok, ...st.credentials.tiktok },
-                kwai: { ...prev.kwai, ...st.credentials.kwai },
-              }));
-            }
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          initialLoadDone.current = true;
-        });
-    } catch (e) {
-      console.warn('Failed to load storage items:', e);
-      initialLoadDone.current = true;
-    }
-  }, []);
-
-  // Automatic Background Persistence to Disk and LocalStorage
-  useEffect(() => {
-    if (!initialLoadDone.current) return;
+    if (!currentUser || !initialLoadDone.current) return;
     try {
       localStorage.setItem(STORAGE_SAVED_CUTS_KEY, JSON.stringify(savedCuts));
       localStorage.setItem(STORAGE_EDIT_CUTS_KEY, JSON.stringify(viralCuts));
       localStorage.setItem(STORAGE_QUEUE_KEY, JSON.stringify(queue));
-    } catch (e) {}
+    } catch {}
 
     const timer = setTimeout(() => {
       setIsSaving(true);
@@ -637,7 +630,7 @@ export default function App() {
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [savedCuts, queue, autoPostSettings, credentials, viralCuts]);
+  }, [currentUser, savedCuts, queue, autoPostSettings, credentials, viralCuts]);
 
   const handleForceSync = () => {
     setIsSaving(true);
@@ -679,6 +672,21 @@ export default function App() {
           accessToken: newCreds.tiktok?.accessToken ? '***stored_in_backend_vault***' : '',
           clientSecret: '',
         },
+        kwai: newCreds.kwai
+          ? {
+              ...newCreds.kwai,
+              accessToken: newCreds.kwai.accessToken ? '***stored_in_backend_vault***' : '',
+              appSecret: '',
+            }
+          : undefined,
+        aiConfig: newCreds.aiConfig
+          ? {
+              ...newCreds.aiConfig,
+              openaiApiKey: '',
+              anthropicApiKey: '',
+            }
+          : undefined,
+        webhooks: newCreds.webhooks,
       };
       localStorage.setItem(STORAGE_CREDENTIALS_KEY, JSON.stringify(safePublicCreds));
       localStorage.removeItem('viral_shorts_platform_tokens_v1');
@@ -1328,8 +1336,6 @@ export default function App() {
         overrideIntervalMinutes: 5,
       });
 
-      confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
-
       pushBotState(
         {
           step: 4,
@@ -1368,6 +1374,7 @@ export default function App() {
           },
           `🎉 1º corte processado! A fila automática postará o próximo vídeo a cada 5 minutos (ou clique em "Pular Tempo de Espera" abaixo).`
         );
+        confetti({ particleCount: 45, spread: 55, origin: { y: 0.6 } });
       }
     } catch (err: any) {
       console.error('AutoBot Error:', err);
@@ -1513,131 +1520,165 @@ export default function App() {
     setActiveTab('editor');
   };
 
-  if (isCheckingAuth) {
-    return (
-      <div className="min-h-screen bg-[#07080c] flex flex-col items-center justify-center text-white select-none">
-        <div className="relative mb-4">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#7000ff] via-[#b000ff] to-[#ff0055] p-[2.5px] shadow-2xl shadow-purple-500/40 animate-pulse">
-            <div className="w-full h-full bg-[#12131a] rounded-[13px] flex items-center justify-center">
-              <Flame className="w-9 h-9 text-[#ff0055]" />
-            </div>
+  const handleSetViralCuts: React.Dispatch<React.SetStateAction<ViralCut[]>> = (action) => {
+    setViralCuts((prev) => {
+      const next = typeof action === 'function' ? action(prev) : action;
+      setSelectedCut((curr) => {
+        if (next.length === 0) return null;
+        if (!curr) return next[0];
+        return next.find((c) => c.id === curr.id) || next[0];
+      });
+      return next;
+    });
+  };
+
+  const connectedApisCount = [
+    credentials.youtube?.status === 'connected',
+    credentials.instagram?.status === 'connected',
+    credentials.tiktok?.status === 'connected',
+    credentials.kwai?.status === 'connected',
+  ].filter(Boolean).length;
+
+  const renderLegalPage = () => (
+    <div className="bg-[#13141f] border border-zinc-800 rounded-2xl p-6 sm:p-8 shadow-xl max-w-3xl mx-auto space-y-6 animate-fadeIn">
+      <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-zinc-800">
+        <div>
+          <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-violet-500/10 border border-violet-500/30 text-violet-300">
+            Documento Oficial
+          </span>
+          <h2 className="text-xl sm:text-2xl font-bold text-white mt-2">
+            {legalView === 'privacy' ? 'Política de Privacidade (Privacy Policy)' : 'Termos de Serviço (Terms of Service)'}
+          </h2>
+          <p className="text-xs text-zinc-400 mt-1">
+            URL Oficial: <code className="text-zinc-300">{window.location.origin}/{legalView}</code>
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setLegalView(null);
+            window.history.pushState({}, '', '/');
+          }}
+          className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-medium transition cursor-pointer"
+        >
+          ← Voltar
+        </button>
+      </div>
+
+      {legalView === 'privacy' ? (
+        <div className="space-y-4 text-xs text-zinc-300 leading-relaxed">
+          <h3 className="text-sm font-semibold text-white">Privacy Policy for ViralShorts Studio AI</h3>
+          <p className="text-[11px] text-zinc-500">Effective Date: October 2026</p>
+
+          <div className="p-3.5 bg-violet-950/20 border border-violet-800/30 rounded-xl space-y-1">
+            <h4 className="font-semibold text-violet-300">TikTok Content Posting API Compliance</h4>
+            <p>
+              ViralShorts Studio AI requires authorization to upload user-selected videos to TikTok via the official Content Posting API. We access only the permissions you explicitly grant: <code>video.upload</code>, <code>video.publish</code>, and <code>user.info.basic</code>.
+            </p>
+          </div>
+
+          <div className="space-y-1">
+            <h4 className="font-semibold text-white">1. Information We Access and Collect</h4>
+            <p>We receive temporary OAuth access tokens strictly to publish short clips that you edit and approve in our web interface. We access your display name and avatar solely to show your connected channel status in the dashboard.</p>
+          </div>
+
+          <div className="space-y-1">
+            <h4 className="font-semibold text-white">2. No Selling of Data</h4>
+            <p>We do not sell, rent, or commercialize your personal information, tokens, or video media to any third party or data broker.</p>
+          </div>
+
+          <div className="space-y-1">
+            <h4 className="font-semibold text-white">3. Data Retention and Deletion</h4>
+            <p>OAuth tokens are stored securely in your browser and private session. You may revoke access at any time in TikTok settings or by clearing your keys under the &quot;Configurações&quot; tab in this application. For data deletion requests, contact: <strong>erick.moreiradefensoria@gmail.com</strong>.</p>
+          </div>
+
+          <div className="pt-4 border-t border-zinc-800 text-[11px] text-zinc-400">
+            Developer Contact: Erick Moreira • Email: erick.moreiradefensoria@gmail.com
           </div>
         </div>
-        <p className="text-xs font-bold tracking-widest text-zinc-400 animate-pulse uppercase">
-          Carregando perfil e credenciais seguras...
+      ) : (
+        <div className="space-y-4 text-xs text-zinc-300 leading-relaxed">
+          <h3 className="text-sm font-semibold text-white">Terms of Service for ViralShorts Studio AI</h3>
+          <p className="text-[11px] text-zinc-500">Effective Date: October 2026</p>
+
+          <div className="space-y-1">
+            <h4 className="font-semibold text-white">1. Acceptance of Terms</h4>
+            <p>By using ViralShorts Studio AI, you agree to these Terms of Service. You are responsible for ensuring that all video clips and media you process adhere to applicable copyright laws and platform community guidelines.</p>
+          </div>
+
+          <div className="space-y-1">
+            <h4 className="font-semibold text-white">2. Third-Party Platform Terms</h4>
+            <p>Your use of TikTok, YouTube, and Instagram integrations is governed by the respective terms of service of each platform.</p>
+          </div>
+
+          <div className="pt-4 border-t border-zinc-800 text-[11px] text-zinc-400">
+            Developer Contact: Erick Moreira • Email: erick.moreiradefensoria@gmail.com
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  // Public legal pages MUST be accessible without authentication
+  if (legalView && !currentUser) {
+    return (
+      <div className="min-h-screen bg-[#0b0c12] text-zinc-100 py-10 px-4">
+        {renderLegalPage()}
+      </div>
+    );
+  }
+
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen bg-[#0b0c12] flex flex-col items-center justify-center text-white select-none gap-3">
+        <div className="w-12 h-12 rounded-2xl bg-violet-600/15 border border-violet-500/30 flex items-center justify-center">
+          <Flame className="w-6 h-6 text-violet-400" />
+        </div>
+        <p className="text-xs font-medium text-zinc-400">
+          Carregando sua conta...
         </p>
       </div>
     );
   }
 
   if (!currentUser) {
-    return <GoogleLoginGate onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <GoogleLoginGate
+        onLoginSuccess={handleLoginSuccess}
+        onOpenLegal={(view) => {
+          setLegalView(view);
+          window.history.pushState({}, '', `/${view}`);
+        }}
+      />
+    );
   }
 
   return (
-    <div className="min-h-screen bg-[#0b0c12] text-zinc-100 flex flex-col selection:bg-[#ff0055] selection:text-white">
+    <div className="min-h-screen bg-[#0b0c12] text-zinc-100 flex flex-col selection:bg-violet-600 selection:text-white">
       {/* Global Header & Nav */}
       <Header
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={(tab) => {
+          setLegalView(null);
+          setActiveTab(tab);
+        }}
         cutsCount={viralCuts.length}
         savedCount={savedCuts.length}
-        connectedApisCount={[
-          credentials.youtube?.status === 'connected',
-          credentials.instagram?.status === 'connected',
-          credentials.tiktok?.status === 'connected',
-        ].filter(Boolean).length}
+        connectedApisCount={connectedApisCount}
         queueCount={queue.filter((q) => q.status === 'pending').length}
         isQueueActive={autoPostSettings.isActive}
         lastSavedAt={lastSavedAt}
         isSaving={isSaving}
         onManualSync={handleForceSync}
-        onStartAutoBot={() => handleStartAutoBot('geral')}
-        isAutoBotRunning={autoBotStatus.isRunning}
         user={currentUser}
         onLogout={handleLogout}
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         {legalView ? (
-          <div className="bg-[#141520] border border-zinc-800 rounded-3xl p-6 sm:p-10 shadow-2xl max-w-4xl mx-auto space-y-6">
-            <div className="flex items-center justify-between pb-4 border-b border-zinc-800">
-              <div>
-                <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-purple-950/60 border border-purple-800/40 text-purple-300 uppercase tracking-wider">
-                  Documento Oficial Obrigatório
-                </span>
-                <h2 className="text-2xl font-black text-white mt-2">
-                  {legalView === 'privacy' ? 'Política de Privacidade (Privacy Policy)' : 'Termos de Serviço (Terms of Service)'}
-                </h2>
-                <p className="text-xs text-zinc-400 mt-1">
-                  URL Oficial: <code className="text-yellow-300">{window.location.origin}/{legalView}</code>
-                </p>
-              </div>
-
-              <button
-                onClick={() => {
-                  setLegalView(null);
-                  window.history.pushState({}, '', '/');
-                }}
-                className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold transition flex items-center gap-1.5"
-              >
-                <span>← Voltar ao Aplicativo</span>
-              </button>
-            </div>
-
-            {legalView === 'privacy' ? (
-              <div className="space-y-4 text-xs text-zinc-300 leading-relaxed">
-                <h3 className="text-sm font-bold text-white">Privacy Policy for ViralShorts Studio AI</h3>
-                <p className="text-[11px] text-zinc-500">Effective Date: October 2026</p>
-
-                <div className="p-3 bg-purple-950/20 border border-purple-800/30 rounded-xl space-y-1">
-                  <h4 className="font-bold text-purple-300">TikTok Content Posting API Compliance</h4>
-                  <p>
-                    ViralShorts Studio AI requires authorization to upload user-selected videos to TikTok via the official Content Posting API. We access only the permissions you explicitly grant: <code>video.upload</code>, <code>video.publish</code>, and <code>user.info.basic</code>.
-                  </p>
-                </div>
-
-                <div className="space-y-1">
-                  <h4 className="font-bold text-white">1. Information We Access and Collect</h4>
-                  <p>We receive temporary OAuth access tokens strictly to publish short clips that you edit and approve in our web interface. We access your display name and avatar solely to show your connected channel status in the dashboard.</p>
-                </div>
-
-                <div className="space-y-1">
-                  <h4 className="font-bold text-white">2. No Selling of Data</h4>
-                  <p>We do not sell, rent, or commercialize your personal information, tokens, or video media to any third party or data broker.</p>
-                </div>
-
-                <div className="space-y-1">
-                  <h4 className="font-bold text-white">3. Data Retention and Deletion</h4>
-                  <p>OAuth tokens are stored securely in your browser and private session. You may revoke access at any time in TikTok settings or by clearing your keys under the "APIs & Conexões" tab in this application. For data deletion requests, contact: <strong>erick.moreiradefensoria@gmail.com</strong>.</p>
-                </div>
-
-                <div className="pt-4 border-t border-zinc-800 text-[11px] text-zinc-400">
-                  Developer Contact: Erick Moreira • Email: erick.moreiradefensoria@gmail.com
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-4 text-xs text-zinc-300 leading-relaxed">
-                <h3 className="text-sm font-bold text-white">Terms of Service for ViralShorts Studio AI</h3>
-                <p className="text-[11px] text-zinc-500">Effective Date: October 2026</p>
-
-                <div className="space-y-1">
-                  <h4 className="font-bold text-white">1. Acceptance of Terms</h4>
-                  <p>By using ViralShorts Studio AI, you agree to these Terms of Service. You are responsible for ensuring that all video clips and media you process adhere to applicable copyright laws and platform community guidelines.</p>
-                </div>
-
-                <div className="space-y-1">
-                  <h4 className="font-bold text-white">2. Third-Party Platform Terms</h4>
-                  <p>Your use of TikTok, YouTube, and Instagram integrations is governed by the respective terms of service of each platform.</p>
-                </div>
-
-                <div className="pt-4 border-t border-zinc-800 text-[11px] text-zinc-400">
-                  Developer Contact: Erick Moreira • Email: erick.moreiradefensoria@gmail.com
-                </div>
-              </div>
-            )}
-          </div>
+          renderLegalPage()
         ) : (
           <React.Suspense fallback={<TabLoadingSkeleton />}>
             {activeTab === 'trending' && (
@@ -1659,14 +1700,7 @@ export default function App() {
                 userPrompt={userPrompt}
                 setUserPrompt={setUserPrompt}
                 viralCuts={viralCuts}
-                setViralCuts={(cuts) => {
-                  setViralCuts(cuts);
-                  setSelectedCut((curr) => {
-                    if (cuts.length === 0) return null;
-                    if (!curr) return cuts[0];
-                    return cuts.find((c) => c.id === curr.id) || cuts[0];
-                  });
-                }}
+                setViralCuts={handleSetViralCuts}
                 onOpenCutInEditor={handleOpenCutInEditor}
                 autoPostSettings={autoPostSettings}
                 onUpdateAutoPostSettings={handleUpdateAutoPostSettings}
@@ -1738,67 +1772,46 @@ export default function App() {
         )}
       </main>
 
-      {/* Footer */}
-      <footer className="border-t border-zinc-800/80 bg-[#090a0f] py-8 text-xs text-zinc-500">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-zinc-400 font-medium">
-              AI Viral Shorts Cutter • Powered by Gemini 3.8 Flash
-            </span>
-          </div>
-
-          <div className="flex items-center gap-6 text-zinc-400">
-            <span className="flex items-center gap-1.5 hover:text-white transition cursor-pointer" onClick={() => { setLegalView(null); setActiveTab('trending'); }}>
-              <Compass className="w-3.5 h-3.5 text-purple-400" />
-              Tendências
-            </span>
-            <span className="flex items-center gap-1.5 hover:text-white transition cursor-pointer" onClick={() => { setLegalView(null); setActiveTab('analyze'); }}>
-              <Sparkles className="w-3.5 h-3.5 text-pink-400" />
-              Detecção IA
-            </span>
-            <span className="flex items-center gap-1.5 hover:text-white transition cursor-pointer" onClick={() => { setLegalView(null); setActiveTab('editor'); }}>
-              <Scissors className="w-3.5 h-3.5 text-yellow-400" />
-              Editor 9:16
-            </span>
-            <span className="flex items-center gap-1.5 hover:text-white transition cursor-pointer" onClick={() => { setLegalView(null); setActiveTab('publish'); }}>
-              <Share2 className="w-3.5 h-3.5 text-blue-400" />
-              Publicação
-            </span>
-            <span className="flex items-center gap-1.5 hover:text-white transition cursor-pointer" onClick={() => { setLegalView(null); setActiveTab('settings'); }}>
-              <Settings className="w-3.5 h-3.5 text-purple-400" />
-              Configurações & APIs
-            </span>
-          </div>
+      {/* Calm Minimal Footer */}
+      <footer className="border-t border-zinc-800/70 bg-[#090a10] py-5 text-xs text-zinc-500">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <span className="text-zinc-400 font-medium">
+            ViralShorts Studio
+          </span>
 
           <div className="flex items-center gap-4 text-[11px] text-zinc-500">
             <button
+              type="button"
               onClick={() => {
                 setLegalView('privacy');
                 window.history.pushState({}, '', '/privacy');
               }}
-              className="hover:text-purple-400 underline transition"
+              className="hover:text-zinc-200 transition cursor-pointer"
             >
-              Política de Privacidade (/privacy)
+              Privacidade
             </button>
-            <span>•</span>
+            <span aria-hidden="true">•</span>
             <button
+              type="button"
               onClick={() => {
                 setLegalView('terms');
                 window.history.pushState({}, '', '/terms');
               }}
-              className="hover:text-purple-400 underline transition"
+              className="hover:text-zinc-200 transition cursor-pointer"
             >
-              Termos de Serviço (/terms)
+              Termos de Uso
             </button>
           </div>
         </div>
       </footer>
 
-      {/* Floating Toast Notification */}
+      {/* Crisp Subtle Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-[#161824]/95 border border-purple-500/40 text-white text-xs font-bold shadow-2xl shadow-purple-900/40 backdrop-blur-md animate-in fade-in slide-in-from-bottom-4 duration-200">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#161724] border border-zinc-700/80 text-zinc-100 text-xs font-medium shadow-xl animate-fadeIn"
+        >
           <span>{toastMessage}</span>
         </div>
       )}
