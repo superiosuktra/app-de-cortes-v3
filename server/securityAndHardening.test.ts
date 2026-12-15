@@ -34,6 +34,7 @@ import {
   downloadYouTubeSlice,
 } from './services/ffmpegService.js';
 import db, { hashSessionToken } from './db.js';
+import { generatePremiereXml } from './services/xmlExportService.js';
 import { createApp } from '../server.js';
 
 async function withTestServer(fn: (baseUrl: string) => Promise<void>) {
@@ -1117,4 +1118,193 @@ test('P0 regression guard - session hash cannot act as raw token, clipId overwri
       try { fs.unlinkSync(fakeMp4); } catch {}
     }
   });
+});
+
+// ============================================================================
+// Regression Guards: Case-insensitive Auth/CSRF, Secret Masking, Webhooks,
+// XML Escaping, SQLite Upsert Session Preservation, CSP frame-src, Bulk Validation
+// ============================================================================
+
+test('Regression - Case-insensitive Auth & CSRF guard on /API/storage/state', async () => {
+  const userId = `usr_case_guard_${Date.now()}`;
+  const rawToken = createAuthSession(userId, 'caseguard@test.local');
+
+  try {
+    await withTestServer(async (baseUrl) => {
+      // 1. Uppercase /API/storage/state without auth MUST return 401 (no bypass)
+      const unauthRes = await fetch(`${baseUrl}/API/storage/state`);
+      assert.equal(unauthRes.status, 401, 'GET /API/storage/state without auth must return 401');
+
+      // 2. Cookie-authenticated POST /API/storage/state without x-csrf-token MUST return 403
+      const noCsrfRes = await fetch(`${baseUrl}/API/storage/state`, {
+        method: 'POST',
+        headers: {
+          Cookie: `session_token=${rawToken}; csrf_token=valid_csrf_abc`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ savedCuts: [] }),
+      });
+      assert.equal(noCsrfRes.status, 403, 'Cookie-authenticated POST /API/storage/state without x-csrf-token must return 403');
+      const noCsrfData = await noCsrfRes.json();
+      assert.equal(noCsrfData.code, 'CSRF_INVALID');
+    });
+  } finally {
+    db.deleteSessionByRawToken(rawToken);
+    delete db.data.users[userId];
+  }
+});
+
+test('Regression - /api/gemini/status masks openaiApiKey and exposes hasOpenAiKey: true', async () => {
+  const userId = `usr_gemini_mask_${Date.now()}`;
+  const rawToken = createAuthSession(userId, 'geminimask@test.local');
+
+  stateManager.updateCredentials(
+    {
+      aiConfig: {
+        provider: 'openai',
+        ollamaEndpoint: 'http://localhost:11434',
+        ollamaModel: 'llama3:8b',
+        activeModel: 'gpt-4o',
+        openaiApiKey: 'sk-super-secret-123',
+      },
+    },
+    userId
+  );
+
+  try {
+    await withTestServer(async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/gemini/status`, {
+        headers: { Authorization: `Bearer ${rawToken}` },
+      });
+      assert.equal(res.status, 200);
+      const rawBody = await res.text();
+      assert.equal(rawBody.includes('sk-super-secret-123'), false, 'Response must never leak raw openaiApiKey');
+      const data = JSON.parse(rawBody);
+      assert.equal(data.aiConfig?.hasOpenAiKey, true, 'Response must report aiConfig.hasOpenAiKey === true');
+      assert.equal(data.aiConfig?.openaiApiKey, undefined, 'Response must omit openaiApiKey field');
+    });
+  } finally {
+    db.deleteSessionByRawToken(rawToken);
+    delete db.data.users[userId];
+  }
+});
+
+test('Regression - Webhook roundtrip preserves discordWebhookUrl and telegramBotToken on empty/masked update', () => {
+  const userId = `usr_webhook_rt_${Date.now()}`;
+  const realDiscordUrl = 'https://discord.com/api/webhooks/999999/super-secret-discord-token';
+  const realTelegramToken = '123456789:AABBCCDDEEFF-real-telegram-token';
+
+  stateManager.updateCredentials(
+    {
+      webhooks: {
+        discordWebhookUrl: realDiscordUrl,
+        telegramBotToken: realTelegramToken,
+        telegramChatId: 'initial-chat',
+      },
+    },
+    userId
+  );
+
+  // Roundtrip with empty discordWebhookUrl and masked telegramBotToken
+  stateManager.updateCredentials(
+    {
+      webhooks: {
+        discordWebhookUrl: '',
+        telegramBotToken: '••••••••',
+        telegramChatId: '12345',
+      },
+    },
+    userId
+  );
+
+  const after = stateManager.getCredentials(userId);
+  assert.equal(after.webhooks?.discordWebhookUrl, realDiscordUrl, 'discordWebhookUrl must remain preserved');
+  assert.equal(after.webhooks?.telegramBotToken, realTelegramToken, 'telegramBotToken must remain preserved');
+  assert.equal(after.webhooks?.telegramChatId, '12345', 'telegramChatId must update to 12345');
+});
+
+test('Regression - generatePremiereXml escapes malicious XML characters in videoUrl and title', () => {
+  const xml = generatePremiereXml({
+    title: 'Cut <tag> & "quote"',
+    videoUrl: 'https://example.com/?a=1&b=<script>alert(1)</script>',
+    startTime: '00:05',
+    endTime: '00:20',
+  });
+
+  assert.equal(xml.includes('<script>'), false, 'XML output must not contain unescaped <script>');
+  assert.equal(xml.includes('&b='), false, 'XML output must not contain raw &b=');
+  assert.equal(xml.includes('<tag>'), false, 'XML output must not contain unescaped <tag>');
+  assert.ok(
+    xml.includes('https://example.com/?a=1&amp;b=&lt;script&gt;alert(1)&lt;/script&gt;'),
+    'Malicious videoUrl must be XML-escaped'
+  );
+  assert.ok(
+    xml.includes('Cut &lt;tag&gt; &amp; &quot;quote&quot;'),
+    'Malicious title must be XML-escaped'
+  );
+});
+
+test('Regression - SQLite users upsert preserves existing sessions (no ON DELETE CASCADE wipe)', () => {
+  const userId = `usr_upsert_sess_${Date.now()}`;
+  const rawToken = `tok_upsert_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+
+  try {
+    db.data.users[userId] = {
+      id: userId,
+      email: 'before@test.local',
+      name: 'Before Update',
+      created_at: new Date().toISOString(),
+      last_login: new Date().toISOString(),
+    };
+    db.createSession(userId, rawToken, Date.now() + 3600_000);
+    assert.equal(db.getSessionByRawToken(rawToken)?.user_id, userId);
+
+    // Trigger usersProxy setter -> ON CONFLICT(id) DO UPDATE
+    db.data.users[userId] = {
+      id: userId,
+      email: 'after@test.local',
+      name: 'After Update',
+      last_login: new Date().toISOString(),
+    };
+
+    const survivingSession = db.getSessionByRawToken(rawToken);
+    assert.ok(survivingSession, 'Session must survive users upsert without ON DELETE CASCADE');
+    assert.equal(survivingSession.user_id, userId);
+    assert.equal(db.data.users[userId]?.name, 'After Update');
+  } finally {
+    db.deleteSessionByRawToken(rawToken);
+    delete db.data.users[userId];
+  }
+});
+
+test('Regression - CSP frame-src allows youtube-nocookie.com and bulk-download rejects [null] with 400', async () => {
+  const userId = `usr_csp_bulk_${Date.now()}`;
+  const rawToken = createAuthSession(userId, 'cspbulk@test.local');
+
+  try {
+    await withTestServer(async (baseUrl) => {
+      // 1. /ready CSP frame-src includes https://www.youtube-nocookie.com
+      const readyRes = await fetch(`${baseUrl}/ready`);
+      assert.equal(readyRes.status, 200);
+      const csp = readyRes.headers.get('content-security-policy') || '';
+      assert.ok(
+        csp.includes('frame-src') && csp.includes('https://www.youtube-nocookie.com'),
+        `CSP frame-src must allow https://www.youtube-nocookie.com, got: ${csp}`
+      );
+
+      // 2. POST /api/clips/bulk-download with { cuts: [null] } returns 400
+      const bulkRes = await fetch(`${baseUrl}/api/clips/bulk-download`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${rawToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ cuts: [null] }),
+      });
+      assert.equal(bulkRes.status, 400, 'POST /api/clips/bulk-download with { cuts: [null] } must return 400');
+    });
+  } finally {
+    db.deleteSessionByRawToken(rawToken);
+    delete db.data.users[userId];
+  }
 });

@@ -8,7 +8,7 @@ import {
 } from '../middleware/security.js';
 import { buildSafeCredentials } from '../routes/stateRoutes.js';
 import { authMiddleware } from '../middleware/auth.js';
-import db from '../db.js';
+import db, { hashSessionToken } from '../db.js';
 
 test('Security: normalizeSafeYouTubeUrl strictly validates YouTube URLs and blocks injection', () => {
   // Valid URLs
@@ -127,12 +127,14 @@ test('Security: authMiddleware rejects unauthenticated requests and does NOT fal
 
 test('Security: authMiddleware deletes expired sessions and rejects them', () => {
   const expiredToken = `expired_token_${Date.now()}`;
-  const pastIso = new Date(Date.now() - 60000).toISOString();
+  const hashedExpiredToken = hashSessionToken(expiredToken);
 
-  // Insert expired session
-  db.prepare(
-    'INSERT INTO user_sessions (session_token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
-  ).run(expiredToken, 'any_user', pastIso, pastIso);
+  // Insert expired session via db.createSession (stores SHA-256 hash)
+  db.createSession('any_user', expiredToken, Date.now() - 60000);
+  assert.ok(
+    db.prepare('SELECT * FROM user_sessions WHERE session_token = ?').get(hashedExpiredToken),
+    'Expired session should initially exist in database'
+  );
 
   let statusSet: number | null = null;
   const req: any = {
@@ -161,6 +163,6 @@ test('Security: authMiddleware deletes expired sessions and rejects them', () =>
   assert.equal(nextCalled, false);
 
   // Verify expired session was removed from DB
-  const check = db.prepare('SELECT * FROM user_sessions WHERE session_token = ?').get(expiredToken);
+  const check = db.prepare('SELECT * FROM user_sessions WHERE session_token = ?').get(hashedExpiredToken);
   assert.equal(check, undefined, 'Expired session should be deleted from database');
 });
