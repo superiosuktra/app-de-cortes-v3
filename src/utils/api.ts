@@ -63,32 +63,54 @@ export function getCsrfToken(): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+function isSameOriginUrl(url: string): boolean {
+  if (url.startsWith('/') && !url.startsWith('//')) {
+    return true;
+  }
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  try {
+    return new URL(url, window.location.origin).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Standard fetch with automatic authentication headers, cookie credentials,
+ * Standard fetch with automatic authentication headers, cookie credentials (same-origin only),
  * and resilient exponential backoff retry for transient network/server failures.
  */
 export async function authFetch(url: string, options: FetchOptions = {}): Promise<Response> {
   const { retries = 2, retryDelayMs = 500, ...fetchOptions } = options;
+  const sameOrigin = isSameOriginUrl(url);
   let attempt = 0;
 
   while (true) {
     try {
-      const token = getAuthToken();
       const headers = new Headers(fetchOptions.headers || {});
-      if (token) {
-        if (!headers.has('x-session-token')) {
-          headers.set('x-session-token', token);
+      if (sameOrigin) {
+        const token = getAuthToken();
+        if (token) {
+          if (!headers.has('x-session-token')) {
+            headers.set('x-session-token', token);
+          }
+          if (!headers.has('Authorization')) {
+            headers.set('Authorization', `Bearer ${token}`);
+          }
         }
-        if (!headers.has('Authorization')) {
-          headers.set('Authorization', `Bearer ${token}`);
+        const csrf = getCsrfToken();
+        if (csrf && !headers.has('x-csrf-token')) {
+          headers.set('x-csrf-token', csrf);
         }
-      }
-      const csrf = getCsrfToken();
-      if (csrf && !headers.has('x-csrf-token')) {
-        headers.set('x-csrf-token', csrf);
       }
 
-      const res = await fetch(url, { ...fetchOptions, headers, credentials: fetchOptions.credentials || 'include' });
+      const reqInit: RequestInit = { ...fetchOptions, headers };
+      if (sameOrigin) {
+        reqInit.credentials = fetchOptions.credentials || 'include';
+      }
+
+      const res = await fetch(url, reqInit);
 
       // Retry on transient server errors (502 Bad Gateway, 503 Service Unavailable, 504 Gateway Timeout)
       if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < retries) {
@@ -118,27 +140,30 @@ export async function fetchJson<T = any>(
   options?: FetchOptions
 ): Promise<ApiResponse<T>> {
   const { retries = 2, retryDelayMs = 500, ...fetchOptions } = options || {};
+  const sameOrigin = isSameOriginUrl(url);
   let attempt = 0;
 
   while (true) {
     try {
-      const token = getAuthToken();
-      const reqOptions = { ...fetchOptions };
+      const reqOptions: RequestInit = { ...fetchOptions };
       const headers = new Headers(reqOptions.headers || {});
-      if (token) {
-        if (!headers.has('x-session-token')) {
-          headers.set('x-session-token', token);
+      if (sameOrigin) {
+        const token = getAuthToken();
+        if (token) {
+          if (!headers.has('x-session-token')) {
+            headers.set('x-session-token', token);
+          }
+          if (!headers.has('Authorization')) {
+            headers.set('Authorization', `Bearer ${token}`);
+          }
         }
-        if (!headers.has('Authorization')) {
-          headers.set('Authorization', `Bearer ${token}`);
+        const csrf = getCsrfToken();
+        if (csrf && !headers.has('x-csrf-token')) {
+          headers.set('x-csrf-token', csrf);
         }
-      }
-      const csrf = getCsrfToken();
-      if (csrf && !headers.has('x-csrf-token')) {
-        headers.set('x-csrf-token', csrf);
+        reqOptions.credentials = reqOptions.credentials || 'include';
       }
       reqOptions.headers = headers;
-      reqOptions.credentials = reqOptions.credentials || 'include';
 
       const res = await fetch(url, reqOptions);
 
