@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Instagram,
   CheckCircle2,
@@ -7,14 +7,14 @@ import {
   Check,
   RefreshCw,
   ShieldCheck,
-  HelpCircle,
   ExternalLink,
   Sparkles,
   Eye,
   EyeOff,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { PlatformCredentials } from '../../types';
-import confetti from 'canvas-confetti';
 
 export interface SocialPlatformsSettingsCardProps {
   creds: PlatformCredentials;
@@ -34,6 +34,16 @@ export interface SocialPlatformsSettingsCardProps {
       hint?: string;
     };
   };
+  onSetTestResult: (
+    platform: 'youtube' | 'instagram' | 'tiktok' | 'kwai',
+    result: {
+      success: boolean;
+      message: string;
+      details?: any;
+      isAuthCode?: boolean;
+      hint?: string;
+    }
+  ) => void;
   setIsTikTokGuideOpen: (open: boolean) => void;
 }
 
@@ -47,117 +57,115 @@ export const SocialPlatformsSettingsCard: React.FC<SocialPlatformsSettingsCardPr
   handleTestPlatform,
   testingPlatform,
   testResults,
+  onSetTestResult,
   setIsTikTokGuideOpen,
 }) => {
+  const [showIgAdvanced, setShowIgAdvanced] = useState(false);
+  const [showTtAdvanced, setShowTtAdvanced] = useState(false);
+  const [showKwaiAdvanced, setShowKwaiAdvanced] = useState(false);
+
   const toggleShowToken = (platform: string) => {
     setShowTokens((prev) => ({ ...prev, [platform]: !prev[platform] }));
   };
 
+  const renderStatusPill = (status?: 'connected' | 'disconnected' | 'error') => {
+    if (status === 'connected') {
+      return (
+        <span className="px-2.5 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>Conectado</span>
+        </span>
+      );
+    }
+    if (status === 'error') {
+      return (
+        <span className="px-2.5 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 bg-red-500/10 text-red-300 border border-red-500/30">
+          <AlertCircle className="w-3.5 h-3.5" />
+          <span>Token inválido</span>
+        </span>
+      );
+    }
+    return (
+      <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-zinc-900 text-zinc-400 border border-zinc-800">
+        Desconectado
+      </span>
+    );
+  };
+
   return (
     <>
-      {/* 2. INSTAGRAM REELS (META GRAPH API) CARD */}
-      <div className="bg-[#141520] border border-zinc-800 hover:border-pink-500/40 rounded-3xl p-6 sm:p-7 shadow-xl space-y-6 transition-all">
+      {/* INSTAGRAM REELS CARD */}
+      <div className="bg-[#13141f] border border-zinc-800/90 rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-zinc-800/80">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-pink-600/10 border border-pink-500/30 flex items-center justify-center text-pink-500 shadow-md">
-              <Instagram className="w-6 h-6" />
+            <div className="w-10 h-10 rounded-xl bg-pink-500/10 border border-pink-500/25 flex items-center justify-center text-pink-400">
+              <Instagram className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-lg font-black text-white">Instagram Reels</h3>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-800 text-zinc-300">
-                  Meta Graph API (v19+)
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400">Instagram Content Publishing API para Contas Comerciais / Criadores</p>
+              <h3 className="text-base font-bold text-white">Instagram Reels</h3>
+              <p className="text-xs text-zinc-400">Publicação em contas comerciais ou de criadores.</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <span
-              className={`px-3 py-1 rounded-full text-xs font-extrabold flex items-center gap-1.5 ${
-                creds.instagram.status === 'connected'
-                  ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/40'
-                  : creds.instagram.status === 'error'
-                  ? 'bg-red-950/60 text-red-300 border border-red-500/40'
-                  : 'bg-zinc-800 text-zinc-400'
-              }`}
-            >
-              {creds.instagram.status === 'connected' ? (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Conectado</span>
-                </>
-              ) : creds.instagram.status === 'error' ? (
-                <>
-                  <AlertCircle className="w-3.5 h-3.5 text-red-400" />
-                  <span>Token Inválido</span>
-                </>
-              ) : (
-                <span>Desconectado</span>
-              )}
-            </span>
-
+            {renderStatusPill(creds.instagram.status)}
             <button
+              type="button"
               onClick={() => handleDisconnect('instagram')}
-              className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition"
-              title="Limpar Token do Instagram"
+              aria-label="Limpar conexão do Instagram"
+              title="Limpar conexão"
+              className="p-2 rounded-lg bg-zinc-900 hover:bg-red-950/40 border border-zinc-800 text-zinc-400 hover:text-red-400 transition cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Connected Profile Preview if available */}
         {creds.instagram.accountName && creds.instagram.status === 'connected' && (
-          <div className="p-3 bg-pink-950/20 border border-pink-500/30 rounded-2xl flex items-center justify-between">
+          <div className="p-3 bg-[#0b0c12] border border-zinc-800 rounded-xl flex items-center justify-between">
             <div className="flex items-center gap-3">
               {creds.instagram.avatar ? (
-                <img src={creds.instagram.avatar} alt="Instagram" className="w-10 h-10 rounded-full border border-zinc-700" />
+                <img src={creds.instagram.avatar} alt="Instagram" className="w-9 h-9 rounded-full border border-zinc-700" />
               ) : (
-                <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-yellow-500 via-pink-600 to-purple-600 flex items-center justify-center text-white font-bold">
+                <div className="w-9 h-9 rounded-full bg-pink-600/20 border border-pink-500/40 flex items-center justify-center text-pink-300 text-xs font-bold">
                   IG
                 </div>
               )}
               <div>
-                <h4 className="text-sm font-bold text-white">{creds.instagram.accountName}</h4>
+                <h4 className="text-sm font-semibold text-white">{creds.instagram.accountName}</h4>
                 <p className="text-[11px] text-zinc-400">
-                  Conta Comercial Autenticada • Verificado às {creds.instagram.verifiedAt || 'agora'}
+                  Verificado às {creds.instagram.verifiedAt || 'agora'}
                 </p>
               </div>
             </div>
-            <span className="text-xs text-emerald-400 font-bold flex items-center gap-1">
-              <Check className="w-4 h-4" /> Pronto para Reels
+            <span className="text-xs text-emerald-400 font-medium flex items-center gap-1">
+              <Check className="w-4 h-4" /> Pronto
             </span>
           </div>
         )}
 
-        {/* Inputs Row */}
-        <div className="space-y-4">
+        <div className="space-y-3">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
-              <span>Meta User / Page Access Token</span>
-              <span className="text-[10px] text-pink-400 font-mono">Permissão instagram_content_publish</span>
-            </label>
+            <label className="text-xs font-medium text-zinc-300 block">Token de acesso do Instagram</label>
             <div className="relative">
               <input
                 type={showTokens.instagram ? 'text' : 'password'}
                 value={creds.instagram.accessToken}
                 onChange={(e) =>
-                  setCreds({
-                    ...creds,
-                    instagram: { ...creds.instagram, accessToken: e.target.value },
-                  })
+                  setCreds((prev) => ({
+                    ...prev,
+                    instagram: { ...prev.instagram, accessToken: e.target.value },
+                  }))
                 }
-                placeholder="EAA..."
-                className="w-full pl-3.5 pr-20 py-2.5 bg-[#0e0f17] border border-zinc-700/80 rounded-xl text-xs font-mono text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500"
+                placeholder="Cole o token EAA..."
+                className="w-full pl-3.5 pr-24 py-2.5 bg-[#0b0c12] border border-zinc-800 rounded-xl text-xs font-mono text-white placeholder-zinc-500"
               />
               <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => toggleShowToken('instagram')}
-                  className="p-1.5 text-zinc-400 hover:text-white transition"
-                  title={showTokens.instagram ? 'Ocultar' : 'Exibir'}
+                  aria-label={showTokens.instagram ? 'Ocultar token' : 'Exibir token'}
+                  className="p-1.5 text-zinc-400 hover:text-white transition cursor-pointer"
                 >
                   {showTokens.instagram ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -165,85 +173,92 @@ export const SocialPlatformsSettingsCard: React.FC<SocialPlatformsSettingsCardPr
                   type="button"
                   onClick={() => handleTestPlatform('instagram')}
                   disabled={testingPlatform === 'instagram'}
-                  className="px-2.5 py-1 rounded-lg bg-pink-600 hover:bg-pink-500 text-white text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
-                  {testingPlatform === 'instagram' ? <RefreshCw className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />}
+                  {testingPlatform === 'instagram' ? (
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3 h-3" />
+                  )}
                   <span>Testar</span>
                 </button>
               </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-zinc-400">Instagram Business Account ID (Opcional)</label>
-              <input
-                type="text"
-                value={creds.instagram.businessAccountId || ''}
-                onChange={(e) =>
-                  setCreds({
-                    ...creds,
-                    instagram: { ...creds.instagram, businessAccountId: e.target.value },
-                  })
-                }
-                placeholder="17841400..."
-                className="w-full px-3 py-2 bg-[#0e0f17] border border-zinc-800 rounded-xl text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-purple-500"
-              />
-            </div>
+          <button
+            type="button"
+            onClick={() => setShowIgAdvanced((prev) => !prev)}
+            className="text-xs text-zinc-400 hover:text-zinc-200 flex items-center gap-1 transition cursor-pointer"
+          >
+            <span>Opções avançadas / Desenvolvedor</span>
+            {showIgAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
 
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-zinc-400">Meta App ID (Opcional)</label>
-              <input
-                type="text"
-                value={creds.instagram.appId || ''}
-                onChange={(e) =>
-                  setCreds({
-                    ...creds,
-                    instagram: { ...creds.instagram, appId: e.target.value },
-                  })
-                }
-                placeholder="Ex: 849302910..."
-                className="w-full px-3 py-2 bg-[#0e0f17] border border-zinc-800 rounded-xl text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-purple-500"
-              />
+          {showIgAdvanced && (
+            <div className="space-y-3 p-3.5 bg-[#0b0c12] border border-zinc-800 rounded-xl animate-fadeIn">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-zinc-400 block">Business Account ID (Opcional)</label>
+                  <input
+                    type="text"
+                    value={creds.instagram.businessAccountId || ''}
+                    onChange={(e) =>
+                      setCreds((prev) => ({
+                        ...prev,
+                        instagram: { ...prev.instagram, businessAccountId: e.target.value },
+                      }))
+                    }
+                    placeholder="17841400..."
+                    className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-xs text-white placeholder-zinc-600"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-zinc-400 block">Meta App ID (Opcional)</label>
+                  <input
+                    type="text"
+                    value={creds.instagram.appId || ''}
+                    onChange={(e) =>
+                      setCreds((prev) => ({
+                        ...prev,
+                        instagram: { ...prev.instagram, appId: e.target.value },
+                      }))
+                    }
+                    placeholder="849302910..."
+                    className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-xs text-white placeholder-zinc-600"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-zinc-800/80 space-y-2 text-xs text-zinc-400">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Escopos necessários no Meta for Developers:</span>
+                  <a
+                    href="https://developers.facebook.com/tools/explorer/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-violet-400 hover:text-violet-300 inline-flex items-center gap-1"
+                  >
+                    <span>Graph API Explorer</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <div className="flex flex-wrap gap-1.5 font-mono text-[11px] text-zinc-300">
+                  <span className="px-2 py-0.5 bg-zinc-900 border border-zinc-800 rounded">instagram_content_publish</span>
+                  <span className="px-2 py-0.5 bg-zinc-900 border border-zinc-800 rounded">instagram_basic</span>
+                  <span className="px-2 py-0.5 bg-zinc-900 border border-zinc-800 rounded">pages_show_list</span>
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Quick Guide & Scopes Accordion */}
-        <div className="p-3.5 bg-zinc-900/60 border border-zinc-800 rounded-2xl text-xs text-zinc-400 space-y-2">
-          <div className="flex items-center justify-between text-[11px] font-bold text-zinc-300">
-            <span className="flex items-center gap-1">
-              <HelpCircle className="w-3.5 h-3.5 text-pink-400" />
-              Como gerar o token no Meta for Developers:
-            </span>
-            <a
-              href="https://developers.facebook.com/tools/explorer/"
-              target="_blank"
-              rel="noreferrer"
-              className="text-purple-400 hover:text-purple-300 underline inline-flex items-center gap-1"
-            >
-              Graph API Explorer <ExternalLink className="w-3 h-3" />
-            </a>
-          </div>
-
-          <p className="text-[11px]">
-            Vá no <strong>Graph API Explorer</strong> do Meta for Developers, selecione seu App Business e adicione as 3 permissões indispensáveis:
-          </p>
-
-          <div className="flex flex-wrap gap-2 p-2 bg-black/80 rounded-xl font-mono text-[11px] text-yellow-300 border border-zinc-800">
-            <span className="px-1.5 py-0.5 bg-zinc-900 rounded">instagram_content_publish</span>
-            <span className="px-1.5 py-0.5 bg-zinc-900 rounded">instagram_basic</span>
-            <span className="px-1.5 py-0.5 bg-zinc-900 rounded">pages_show_list</span>
-          </div>
-        </div>
-
-        {/* Diagnostic Status Feedback */}
         {testResults.instagram && (
           <div
-            className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
+            className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
               testResults.instagram.success
-                ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200'
-                : 'bg-red-950/40 border-red-500/50 text-red-200'
+                ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
+                : 'bg-red-950/30 border-red-500/40 text-red-200'
             }`}
           >
             {testResults.instagram.success ? (
@@ -252,116 +267,87 @@ export const SocialPlatformsSettingsCard: React.FC<SocialPlatformsSettingsCardPr
               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
             )}
             <div>
-              <p className="font-bold">{testResults.instagram.message}</p>
-              {testResults.instagram.details && <p className="text-[11px] text-zinc-300 mt-0.5">{testResults.instagram.details}</p>}
+              <p className="font-medium">{testResults.instagram.message}</p>
+              {testResults.instagram.details && (
+                <p className="text-[11px] text-zinc-300 mt-0.5">{testResults.instagram.details}</p>
+              )}
             </div>
           </div>
         )}
       </div>
 
-      {/* 3. TIKTOK CONTENT POSTING API CARD */}
-      <div className="bg-[#141520] border border-zinc-800 hover:border-cyan-400/40 rounded-3xl p-6 sm:p-7 shadow-xl space-y-6 transition-all">
+      {/* TIKTOK CARD */}
+      <div className="bg-[#13141f] border border-zinc-800/90 rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-zinc-800/80">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-cyan-600/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shadow-md font-black text-lg">
+            <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-cyan-400 font-bold text-sm">
               TT
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-lg font-black text-white">TikTok</h3>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-800 text-zinc-300">
-                  Content Posting API v2
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400">Direct Post API para publicação direta no feed do TikTok</p>
+              <h3 className="text-base font-bold text-white">TikTok</h3>
+              <p className="text-xs text-zinc-400">Envio direto de cortes para o seu perfil no TikTok.</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <span
-              className={`px-3 py-1 rounded-full text-xs font-extrabold flex items-center gap-1.5 ${
-                creds.tiktok.status === 'connected'
-                  ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/40'
-                  : creds.tiktok.status === 'error'
-                  ? 'bg-red-950/60 text-red-300 border border-red-500/40'
-                  : 'bg-zinc-800 text-zinc-400'
-              }`}
-            >
-              {creds.tiktok.status === 'connected' ? (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Conectado</span>
-                </>
-              ) : creds.tiktok.status === 'error' ? (
-                <>
-                  <AlertCircle className="w-3.5 h-3.5 text-red-400" />
-                  <span>Token Inválido</span>
-                </>
-              ) : (
-                <span>Desconectado</span>
-              )}
-            </span>
-
+            {renderStatusPill(creds.tiktok.status)}
             <button
+              type="button"
               onClick={() => handleDisconnect('tiktok')}
-              className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition"
-              title="Limpar Token do TikTok"
+              aria-label="Limpar conexão do TikTok"
+              title="Limpar conexão"
+              className="p-2 rounded-lg bg-zinc-900 hover:bg-red-950/40 border border-zinc-800 text-zinc-400 hover:text-red-400 transition cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Connected Profile Preview if available */}
         {creds.tiktok.displayName && creds.tiktok.status === 'connected' && (
-          <div className="p-3 bg-cyan-950/20 border border-cyan-500/30 rounded-2xl flex items-center justify-between">
+          <div className="p-3 bg-[#0b0c12] border border-zinc-800 rounded-xl flex items-center justify-between">
             <div className="flex items-center gap-3">
               {creds.tiktok.avatar ? (
-                <img src={creds.tiktok.avatar} alt="TikTok" className="w-10 h-10 rounded-full border border-zinc-700" />
+                <img src={creds.tiktok.avatar} alt="TikTok" className="w-9 h-9 rounded-full border border-zinc-700" />
               ) : (
-                <div className="w-10 h-10 rounded-full bg-cyan-600 flex items-center justify-center text-white font-bold">
+                <div className="w-9 h-9 rounded-full bg-cyan-600/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300 text-xs font-bold">
                   TT
                 </div>
               )}
               <div>
-                <h4 className="text-sm font-bold text-white">{creds.tiktok.displayName}</h4>
+                <h4 className="text-sm font-semibold text-white">{creds.tiktok.displayName}</h4>
                 <p className="text-[11px] text-zinc-400">
-                  Conta TikTok Autenticada • Verificado às {creds.tiktok.verifiedAt || 'agora'}
+                  Verificado às {creds.tiktok.verifiedAt || 'agora'}
                 </p>
               </div>
             </div>
-            <span className="text-xs text-emerald-400 font-bold flex items-center gap-1">
-              <Check className="w-4 h-4" /> Pronto para TikTok
+            <span className="text-xs text-emerald-400 font-medium flex items-center gap-1">
+              <Check className="w-4 h-4" /> Pronto
             </span>
           </div>
         )}
 
-        {/* Inputs Row */}
-        <div className="space-y-4">
+        <div className="space-y-3">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
-              <span>User Access Token (Bearer Token)</span>
-              <span className="text-[10px] text-cyan-400 font-mono">Escopos video.upload & video.publish</span>
-            </label>
+            <label className="text-xs font-medium text-zinc-300 block">Token de acesso do TikTok</label>
             <div className="relative">
               <input
                 type={showTokens.tiktok ? 'text' : 'password'}
                 value={creds.tiktok.accessToken}
                 onChange={(e) =>
-                  setCreds({
-                    ...creds,
-                    tiktok: { ...creds.tiktok, accessToken: e.target.value },
-                  })
+                  setCreds((prev) => ({
+                    ...prev,
+                    tiktok: { ...prev.tiktok, accessToken: e.target.value },
+                  }))
                 }
-                placeholder="act.example123..."
-                className="w-full pl-3.5 pr-20 py-2.5 bg-[#0e0f17] border border-zinc-700/80 rounded-xl text-xs font-mono text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500"
+                placeholder="Cole o token act..."
+                className="w-full pl-3.5 pr-24 py-2.5 bg-[#0b0c12] border border-zinc-800 rounded-xl text-xs font-mono text-white placeholder-zinc-500"
               />
               <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => toggleShowToken('tiktok')}
-                  className="p-1.5 text-zinc-400 hover:text-white transition"
-                  title={showTokens.tiktok ? 'Ocultar' : 'Exibir'}
+                  aria-label={showTokens.tiktok ? 'Ocultar token' : 'Exibir token'}
+                  className="p-1.5 text-zinc-400 hover:text-white transition cursor-pointer"
                 >
                   {showTokens.tiktok ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -369,94 +355,102 @@ export const SocialPlatformsSettingsCard: React.FC<SocialPlatformsSettingsCardPr
                   type="button"
                   onClick={() => handleTestPlatform('tiktok')}
                   disabled={testingPlatform === 'tiktok'}
-                  className="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
-                  {testingPlatform === 'tiktok' ? <RefreshCw className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />}
+                  {testingPlatform === 'tiktok' ? (
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3 h-3" />
+                  )}
                   <span>Testar</span>
                 </button>
               </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-zinc-400">Client Key (Opcional)</label>
-              <input
-                type="text"
-                value={creds.tiktok.clientKey || ''}
-                onChange={(e) =>
-                  setCreds({
-                    ...creds,
-                    tiktok: { ...creds.tiktok, clientKey: e.target.value },
-                  })
-                }
-                placeholder="aw..."
-                className="w-full px-3 py-2 bg-[#0e0f17] border border-zinc-800 rounded-xl text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-purple-500"
-              />
-            </div>
+          <button
+            type="button"
+            onClick={() => setShowTtAdvanced((prev) => !prev)}
+            className="text-xs text-zinc-400 hover:text-zinc-200 flex items-center gap-1 transition cursor-pointer"
+          >
+            <span>Opções avançadas / Desenvolvedor</span>
+            {showTtAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
 
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-zinc-400">Client Secret (Opcional)</label>
-              <input
-                type="password"
-                value={creds.tiktok.clientSecret || ''}
-                onChange={(e) =>
-                  setCreds({
-                    ...creds,
-                    tiktok: { ...creds.tiktok, clientSecret: e.target.value },
-                  })
-                }
-                placeholder="••••••••"
-                className="w-full px-3 py-2 bg-[#0e0f17] border border-zinc-800 rounded-xl text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-purple-500"
-              />
+          {showTtAdvanced && (
+            <div className="space-y-3 p-3.5 bg-[#0b0c12] border border-zinc-800 rounded-xl animate-fadeIn">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-zinc-400 block">Client Key (Opcional)</label>
+                  <input
+                    type="text"
+                    value={creds.tiktok.clientKey || ''}
+                    onChange={(e) =>
+                      setCreds((prev) => ({
+                        ...prev,
+                        tiktok: { ...prev.tiktok, clientKey: e.target.value },
+                      }))
+                    }
+                    placeholder="aw..."
+                    className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-xs text-white placeholder-zinc-600"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-zinc-400 block">Client Secret (Opcional)</label>
+                  <input
+                    type="password"
+                    value={creds.tiktok.clientSecret || ''}
+                    onChange={(e) =>
+                      setCreds((prev) => ({
+                        ...prev,
+                        tiktok: { ...prev.tiktok, clientSecret: e.target.value },
+                      }))
+                    }
+                    placeholder="••••••••"
+                    className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-xs text-white placeholder-zinc-600"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-zinc-800/80 space-y-2 text-xs text-zinc-400">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Escopos OAuth do TikTok for Developers:</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsTikTokGuideOpen(true)}
+                      className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3 text-violet-400" />
+                      <span>Guia de revisão</span>
+                    </button>
+                    <a
+                      href="https://developers.tiktok.com"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-violet-400 hover:text-violet-300 inline-flex items-center gap-1"
+                    >
+                      <span>developers.tiktok.com</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 font-mono text-[11px] text-zinc-300">
+                  <span className="px-2 py-0.5 bg-zinc-900 border border-zinc-800 rounded">video.upload</span>
+                  <span className="px-2 py-0.5 bg-zinc-900 border border-zinc-800 rounded">video.publish</span>
+                  <span className="px-2 py-0.5 bg-zinc-900 border border-zinc-800 rounded">user.info.basic</span>
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Quick Guide & Scopes Accordion */}
-        <div className="p-4 bg-zinc-900/60 border border-zinc-800 rounded-2xl text-xs text-zinc-400 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-bold text-zinc-300">
-            <span className="flex items-center gap-1.5">
-              <HelpCircle className="w-4 h-4 text-cyan-400" />
-              Como registrar e aprovar o app no TikTok for Developers:
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setIsTikTokGuideOpen(true)}
-                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:opacity-90 text-white text-[11px] font-bold flex items-center gap-1 shadow-md shadow-cyan-900/30 transition cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>📋 Guia de Revisão: O que Preencher</span>
-              </button>
-              <a
-                href="https://developers.tiktok.com"
-                target="_blank"
-                rel="noreferrer"
-                className="text-purple-400 hover:text-purple-300 underline inline-flex items-center gap-1"
-              >
-                developers.tiktok.com <ExternalLink className="w-3 h-3" />
-              </a>
-            </div>
-          </div>
-
-          <p className="text-[11px]">
-            No portal do TikTok, adicione a <strong>Content Posting API</strong> e autorize o escopo para publicação direta:
-          </p>
-
-          <div className="flex flex-wrap gap-2 p-2 bg-black/80 rounded-xl font-mono text-[11px] text-cyan-300 border border-zinc-800">
-            <span className="px-1.5 py-0.5 bg-zinc-900 rounded">video.upload</span>
-            <span className="px-1.5 py-0.5 bg-zinc-900 rounded">video.publish</span>
-            <span className="px-1.5 py-0.5 bg-zinc-900 rounded">user.info.basic</span>
-          </div>
-        </div>
-
-        {/* Diagnostic Status Feedback */}
         {testResults.tiktok && (
           <div
-            className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
+            className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
               testResults.tiktok.success
-                ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200'
-                : 'bg-red-950/40 border-red-500/50 text-red-200'
+                ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
+                : 'bg-red-950/30 border-red-500/40 text-red-200'
             }`}
           >
             {testResults.tiktok.success ? (
@@ -465,183 +459,123 @@ export const SocialPlatformsSettingsCard: React.FC<SocialPlatformsSettingsCardPr
               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
             )}
             <div>
-              <p className="font-bold">{testResults.tiktok.message}</p>
-              {testResults.tiktok.details && <p className="text-[11px] text-zinc-300 mt-0.5">{testResults.tiktok.details}</p>}
+              <p className="font-medium">{testResults.tiktok.message}</p>
+              {testResults.tiktok.details && (
+                <p className="text-[11px] text-zinc-300 mt-0.5">{testResults.tiktok.details}</p>
+              )}
             </div>
           </div>
         )}
       </div>
 
-      {/* 3.5. KWAI OPEN PLATFORM CARD */}
-      <div className="bg-[#141520] border border-zinc-800 hover:border-orange-500/40 rounded-3xl p-6 sm:p-7 shadow-xl space-y-6 transition-all">
+      {/* KWAI CARD */}
+      <div className="bg-[#13141f] border border-zinc-800/90 rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-zinc-800/80">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-orange-600/10 border border-orange-500/30 flex items-center justify-center text-white shadow-md">
-              <span className="text-xl font-black text-orange-400">K</span>
+            <div className="w-10 h-10 rounded-xl bg-orange-500/10 border border-orange-500/25 flex items-center justify-center text-orange-400 font-bold text-base">
+              K
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-lg font-black text-white">Kwai Open Platform</h3>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-orange-950/80 border border-orange-500/40 text-orange-300">
-                  Direct Post API
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400">Publicação direta no feed do Kwai com títulos, legendas e hashtags virais</p>
+              <h3 className="text-base font-bold text-white">Kwai</h3>
+              <p className="text-xs text-zinc-400">Publicação direta no feed do Kwai com título e legenda.</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <span
-              className={`px-3 py-1 rounded-full text-xs font-extrabold flex items-center gap-1.5 ${
-                creds.kwai?.status === 'connected'
-                  ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/40'
-                  : creds.kwai?.status === 'error'
-                  ? 'bg-red-950/60 text-red-300 border border-red-500/40'
-                  : 'bg-zinc-800 text-zinc-400'
-              }`}
-            >
-              {creds.kwai?.status === 'connected' ? (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Conectado</span>
-                </>
-              ) : creds.kwai?.status === 'error' ? (
-                <>
-                  <AlertCircle className="w-3.5 h-3.5 text-red-400" />
-                  <span>Token Inválido</span>
-                </>
-              ) : (
-                <span>Desconectado</span>
-              )}
-            </span>
-
+            {renderStatusPill(creds.kwai?.status)}
             <button
+              type="button"
               onClick={() => handleDisconnect('kwai')}
-              className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-red-400 transition"
-              title="Limpar Token do Kwai"
+              aria-label="Limpar conexão do Kwai"
+              title="Limpar conexão"
+              className="p-2 rounded-lg bg-zinc-900 hover:bg-red-950/40 border border-zinc-800 text-zinc-400 hover:text-red-400 transition cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Connected Profile Preview if available */}
         {creds.kwai?.accountName && creds.kwai?.status === 'connected' && (
-          <div className="p-3 bg-orange-950/20 border border-orange-500/30 rounded-2xl flex items-center justify-between">
+          <div className="p-3 bg-[#0b0c12] border border-zinc-800 rounded-xl flex items-center justify-between">
             <div className="flex items-center gap-3">
-              {creds.kwai?.avatar ? (
-                <img src={creds.kwai.avatar} alt="Kwai" className="w-10 h-10 rounded-full border border-zinc-700" />
+              {creds.kwai.avatar ? (
+                <img src={creds.kwai.avatar} alt="Kwai" className="w-9 h-9 rounded-full border border-zinc-700" />
               ) : (
-                <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-orange-500 to-amber-400 flex items-center justify-center text-white font-bold text-sm">
+                <div className="w-9 h-9 rounded-full bg-orange-500/20 border border-orange-500/40 flex items-center justify-center text-orange-300 text-xs font-bold">
                   KW
                 </div>
               )}
               <div>
-                <h4 className="text-sm font-bold text-white">{creds.kwai.accountName}</h4>
+                <h4 className="text-sm font-semibold text-white">{creds.kwai.accountName}</h4>
                 <p className="text-[11px] text-zinc-400">
-                  Conta Kwai Oficial Autenticada • Verificado às {creds.kwai.verifiedAt || 'agora'}
+                  Verificado às {creds.kwai.verifiedAt || 'agora'}
                 </p>
               </div>
             </div>
-            <span className="text-xs text-emerald-400 font-bold flex items-center gap-1">
-              <Check className="w-4 h-4" /> Pronto para Kwai
+            <span className="text-xs text-emerald-400 font-medium flex items-center gap-1">
+              <Check className="w-4 h-4" /> Pronto
             </span>
           </div>
         )}
 
-        {/* Inputs Row */}
-        <div className="space-y-4">
+        <div className="space-y-3">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
-              <span>Access Token (Bearer Token Kwai Open Platform)</span>
-              <span className="text-[10px] text-orange-400 font-mono">open.kwai.com</span>
-            </label>
+            <label className="text-xs font-medium text-zinc-300 block">Token de acesso do Kwai</label>
             <div className="relative">
               <input
                 type={showTokens.kwai ? 'text' : 'password'}
                 value={creds.kwai?.accessToken || ''}
                 onChange={(e) =>
-                  setCreds({
-                    ...creds,
+                  setCreds((prev) => ({
+                    ...prev,
                     kwai: {
-                      ...(creds.kwai || { status: 'disconnected' as const }),
+                      ...(prev.kwai || { status: 'disconnected' as const }),
                       accessToken: e.target.value,
-                      status: e.target.value ? (creds.kwai?.status === 'connected' ? 'connected' : 'disconnected') : 'disconnected',
+                      status: e.target.value
+                        ? prev.kwai?.status === 'connected'
+                          ? 'connected'
+                          : 'disconnected'
+                        : 'disconnected',
                     },
-                  })
+                  }))
                 }
-                placeholder="kwai_token_..."
-                className="w-full px-4 py-3 bg-[#0d0e14] border border-zinc-800 focus:border-orange-500 rounded-2xl text-xs text-white placeholder-zinc-600 focus:outline-none font-mono transition"
+                placeholder="Cole o token do Kwai..."
+                className="w-full pl-3.5 pr-24 py-2.5 bg-[#0b0c12] border border-zinc-800 rounded-xl text-xs font-mono text-white placeholder-zinc-500"
               />
-              <button
-                type="button"
-                onClick={() => setShowTokens({ ...showTokens, kwai: !showTokens.kwai })}
-                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
-              >
-                {showTokens.kwai ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+              <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => toggleShowToken('kwai')}
+                  aria-label={showTokens.kwai ? 'Ocultar token' : 'Exibir token'}
+                  className="p-1.5 text-zinc-400 hover:text-white transition cursor-pointer"
+                >
+                  {showTokens.kwai ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTestPlatform('kwai')}
+                  disabled={testingPlatform === 'kwai'}
+                  className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {testingPlatform === 'kwai' ? (
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3 h-3" />
+                  )}
+                  <span>Testar</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-zinc-300">App ID / Client Key (Opcional)</label>
-              <input
-                type="text"
-                value={creds.kwai?.appId || ''}
-                onChange={(e) =>
-                  setCreds({
-                    ...creds,
-                    kwai: {
-                      ...(creds.kwai || { accessToken: '', status: 'disconnected' as const }),
-                      appId: e.target.value,
-                    },
-                  })
-                }
-                placeholder="kwai_app_id..."
-                className="w-full px-3.5 py-2.5 bg-[#0d0e14] border border-zinc-800 focus:border-orange-500 rounded-xl text-xs text-white placeholder-zinc-600 focus:outline-none font-mono transition"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-zinc-300">App Secret (Opcional)</label>
-              <input
-                type="password"
-                value={creds.kwai?.appSecret || ''}
-                onChange={(e) =>
-                  setCreds({
-                    ...creds,
-                    kwai: {
-                      ...(creds.kwai || { accessToken: '', status: 'disconnected' as const }),
-                      appSecret: e.target.value,
-                    },
-                  })
-                }
-                placeholder="••••••••••••••••"
-                className="w-full px-3.5 py-2.5 bg-[#0d0e14] border border-zinc-800 focus:border-orange-500 rounded-xl text-xs text-white placeholder-zinc-600 focus:outline-none font-mono transition"
-              />
-            </div>
-          </div>
-
-          {/* Test Connection Button & Demo Button */}
-          <div className="flex flex-wrap items-center gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => handleTestPlatform('kwai')}
-              disabled={testingPlatform === 'kwai'}
-              className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-orange-950/40 cursor-pointer"
+              onClick={() => setShowKwaiAdvanced((prev) => !prev)}
+              className="text-xs text-zinc-400 hover:text-zinc-200 flex items-center gap-1 transition cursor-pointer"
             >
-              {testingPlatform === 'kwai' ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Verificando com o Kwai...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Testar Conexão Kwai</span>
-                </>
-              )}
+              <span>Opções avançadas / Desenvolvedor</span>
+              {showKwaiAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
 
             <button
@@ -655,39 +589,82 @@ export const SocialPlatformsSettingsCard: React.FC<SocialPlatformsSettingsCardPr
                   accountName: '@kwai_cortes_oficial',
                   verifiedAt: new Date().toLocaleTimeString('pt-BR'),
                 };
-                const updated = { ...creds, kwai: demoKwai };
-                setCreds(updated);
-                onSaveCredentials(updated);
-                testResults.kwai = {
+                setCreds((prev) => {
+                  const updated = { ...prev, kwai: demoKwai };
+                  onSaveCredentials(updated);
+                  return updated;
+                });
+                onSetTestResult('kwai', {
                   success: true,
-                  message: 'Conta Demo Kwai ativada com sucesso!',
-                  details: 'Você já pode enviar vídeos e publicar diretamente no Kwai.',
-                };
-                confetti({ particleCount: 35, spread: 50 });
+                  message: 'Conta de teste do Kwai ativada.',
+                  details: 'Você já pode simular publicações no Kwai.',
+                });
               }}
-              className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold transition cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
             >
-              ⚡ Usar Conta Demo Kwai (1 Clique)
+              Usar conta de teste
             </button>
-
-            <a
-              href="https://open.kwai.com"
-              target="_blank"
-              rel="noreferrer"
-              className="text-xs text-orange-400 hover:text-orange-300 underline inline-flex items-center gap-1 ml-auto"
-            >
-              Portal Kwai for Developers <ExternalLink className="w-3 h-3" />
-            </a>
           </div>
+
+          {showKwaiAdvanced && (
+            <div className="space-y-3 p-3.5 bg-[#0b0c12] border border-zinc-800 rounded-xl animate-fadeIn">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-zinc-400 block">App ID (Opcional)</label>
+                  <input
+                    type="text"
+                    value={creds.kwai?.appId || ''}
+                    onChange={(e) =>
+                      setCreds((prev) => ({
+                        ...prev,
+                        kwai: {
+                          ...(prev.kwai || { accessToken: '', status: 'disconnected' as const }),
+                          appId: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="kwai_app_id..."
+                    className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-xs text-white font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-zinc-400 block">App Secret (Opcional)</label>
+                  <input
+                    type="password"
+                    value={creds.kwai?.appSecret || ''}
+                    onChange={(e) =>
+                      setCreds((prev) => ({
+                        ...prev,
+                        kwai: {
+                          ...(prev.kwai || { accessToken: '', status: 'disconnected' as const }),
+                          appSecret: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="••••••••"
+                    className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-xs text-white font-mono"
+                  />
+                </div>
+              </div>
+              <a
+                href="https://open.kwai.com"
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs text-violet-400 hover:text-violet-300 inline-flex items-center gap-1"
+              >
+                <span>Portal Kwai for Developers</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          )}
         </div>
 
-        {/* Diagnostic Status Feedback */}
         {testResults.kwai && (
           <div
-            className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
+            className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
               testResults.kwai.success
-                ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200'
-                : 'bg-red-950/40 border-red-500/50 text-red-200'
+                ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
+                : 'bg-red-950/30 border-red-500/40 text-red-200'
             }`}
           >
             {testResults.kwai.success ? (
@@ -695,9 +672,11 @@ export const SocialPlatformsSettingsCard: React.FC<SocialPlatformsSettingsCardPr
             ) : (
               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
             )}
-            <div className="space-y-1">
-              <p className="font-semibold">{testResults.kwai.message}</p>
-              {testResults.kwai.details && <p className="text-[11px] opacity-80">{testResults.kwai.details}</p>}
+            <div>
+              <p className="font-medium">{testResults.kwai.message}</p>
+              {testResults.kwai.details && (
+                <p className="text-[11px] text-zinc-300 mt-0.5">{testResults.kwai.details}</p>
+              )}
             </div>
           </div>
         )}

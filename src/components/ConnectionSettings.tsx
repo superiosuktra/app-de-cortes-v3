@@ -1,20 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
-  ShieldCheck,
   RefreshCw,
   Download,
   Upload,
   Check,
   ArrowLeft,
-  ExternalLink,
+  Share2,
+  Cpu,
+  Bell,
 } from 'lucide-react';
 import { PlatformCredentials, AiProviderConfig } from '../types';
 import { TikTokReviewGuideModal } from './TikTokReviewGuideModal';
 import { LegalPagesModal } from './LegalPagesModal';
 import { fetchJson, authFetch } from '../utils/api';
-import confetti from 'canvas-confetti';
 import { PWAInstallButton } from './PWAInstallButton';
-import { CloudCheck } from 'lucide-react';
 import { AiProviderSettingsCard } from './settings/AiProviderSettingsCard';
 import { YouTubeSettingsCard } from './settings/YouTubeSettingsCard';
 import { SocialPlatformsSettingsCard } from './settings/SocialPlatformsSettingsCard';
@@ -24,6 +23,14 @@ interface ConnectionSettingsProps {
   credentials: PlatformCredentials;
   onSaveCredentials: (newCreds: PlatformCredentials) => void;
   onNavigateToTab?: (tab: 'trending' | 'analyze' | 'editor' | 'publish') => void;
+}
+
+export interface PlatformTestResult {
+  success: boolean;
+  message: string;
+  details?: any;
+  isAuthCode?: boolean;
+  hint?: string;
 }
 
 const DEFAULT_CREDS: PlatformCredentials = {
@@ -67,7 +74,11 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
   onSaveCredentials,
   onNavigateToTab,
 }) => {
+  const [settingsSubTab, setSettingsSubTab] = useState<'social' | 'ai' | 'app'>('social');
   const [creds, setCreds] = useState<PlatformCredentials>(credentials || DEFAULT_CREDS);
+  const credsRef = useRef<PlatformCredentials>(creds);
+  credsRef.current = creds;
+
   const [showTokens, setShowTokens] = useState<{ [key: string]: boolean }>({
     youtube: false,
     instagram: false,
@@ -75,15 +86,8 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
     kwai: false,
   });
   const [testingPlatform, setTestingPlatform] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<{
-    [key: string]: {
-      success: boolean;
-      message: string;
-      details?: any;
-      isAuthCode?: boolean;
-      hint?: string;
-    };
-  }>({});
+  const [isTestingAll, setIsTestingAll] = useState<boolean>(false);
+  const [testResults, setTestResults] = useState<{ [key: string]: PlatformTestResult }>({});
   const [copiedScope, setCopiedScope] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string>('');
   const [isTikTokGuideOpen, setIsTikTokGuideOpen] = useState<boolean>(false);
@@ -93,7 +97,12 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
   const [isConnectingGoogle, setIsConnectingGoogle] = useState<boolean>(false);
   const [googleQuickPasteInput, setGoogleQuickPasteInput] = useState<string>('');
   const [geminiApiKey, setGeminiApiKey] = useState<string>('');
-  const [geminiStatus, setGeminiStatus] = useState<{ configured: boolean; model: string; testing: boolean; message?: string }>({
+  const [geminiStatus, setGeminiStatus] = useState<{
+    configured: boolean;
+    model: string;
+    testing: boolean;
+    message?: string;
+  }>({
     configured: false,
     model: 'gemini-3.8-flash',
     testing: false,
@@ -117,6 +126,16 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
     models?: string[];
   } | null>(null);
 
+  const [discordWebhookUrl, setDiscordWebhookUrl] = useState<string>(creds.webhooks?.discordWebhookUrl || '');
+  const [telegramBotToken, setTelegramBotToken] = useState<string>(creds.webhooks?.telegramBotToken || '');
+  const [telegramChatId, setTelegramChatId] = useState<string>(creds.webhooks?.telegramChatId || '');
+  const [isTestingWebhook, setIsTestingWebhook] = useState<boolean>(false);
+  const [webhookFeedback, setWebhookFeedback] = useState<string>('');
+
+  const handleSetTestResult = (platform: string, result: PlatformTestResult) => {
+    setTestResults((prev) => ({ ...prev, [platform]: result }));
+  };
+
   useEffect(() => {
     authFetch('/api/gemini/status')
       .then((r) => r.json())
@@ -132,6 +151,54 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (credentials) {
+      setCreds(credentials);
+      credsRef.current = credentials;
+      if (credentials.webhooks) {
+        if (credentials.webhooks.discordWebhookUrl !== undefined) {
+          setDiscordWebhookUrl(credentials.webhooks.discordWebhookUrl);
+        }
+        if (credentials.webhooks.telegramBotToken !== undefined) {
+          setTelegramBotToken(credentials.webhooks.telegramBotToken);
+        }
+        if (credentials.webhooks.telegramChatId !== undefined) {
+          setTelegramChatId(credentials.webhooks.telegramChatId);
+        }
+      }
+    }
+  }, [credentials]);
+
+  // Listen for BOTH GOOGLE_AUTH_SUCCESS and GOOGLE_OAUTH_SUCCESS with strict origin check
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) {
+        return;
+      }
+      if (event.data && (event.data.type === 'GOOGLE_AUTH_SUCCESS' || event.data.type === 'GOOGLE_OAUTH_SUCCESS')) {
+        setIsGooglePopupOpen(false);
+        setIsConnectingGoogle(false);
+        authFetch('/api/settings/credentials')
+          .then((r) => r.json())
+          .then((res) => {
+            if (res.credentials) {
+              setCreds((prev) => {
+                const next = { ...prev, ...res.credentials };
+                credsRef.current = next;
+                onSaveCredentials(next);
+                return next;
+              });
+            }
+          })
+          .catch(() => {});
+        setSaveFeedback('Canal conectado via Google com sucesso.');
+        setTimeout(() => setSaveFeedback(''), 4000);
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [onSaveCredentials]);
 
   const handleTestLocalAi = async () => {
     setIsTestingLocalAi(true);
@@ -149,7 +216,7 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
       if (res.ok && data.success) {
         setLocalAiFeedback({
           success: true,
-          message: data.message || `Conectado com sucesso (${data.latencyMs}ms)!`,
+          message: data.message || `Conectado com sucesso (${data.latencyMs}ms).`,
           latencyMs: data.latencyMs,
           models: data.models,
         });
@@ -159,10 +226,12 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
           latencyMs: data.latencyMs,
         };
         setAiConfig(updatedAi);
-        const updatedCreds = { ...creds, aiConfig: updatedAi };
-        setCreds(updatedCreds);
-        onSaveCredentials(updatedCreds);
-        confetti({ particleCount: 35, spread: 60 });
+        setCreds((prev) => {
+          const updated = { ...prev, aiConfig: updatedAi };
+          credsRef.current = updated;
+          onSaveCredentials(updated);
+          return updated;
+        });
       } else {
         setLocalAiFeedback({
           success: false,
@@ -193,9 +262,8 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
           configured: true,
           model: res.data.model || 'gemini-3.8-flash',
           testing: false,
-          message: '✅ Conectado com sucesso ao seu Google AI Studio!',
+          message: '✅ Conectado ao Google AI Studio.',
         });
-        confetti({ particleCount: 40, spread: 60 });
       } else {
         setGeminiStatus((prev) => ({
           ...prev,
@@ -212,12 +280,6 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
     }
   };
 
-  const [discordWebhookUrl, setDiscordWebhookUrl] = useState<string>(creds.webhooks?.discordWebhookUrl || '');
-  const [telegramBotToken, setTelegramBotToken] = useState<string>(creds.webhooks?.telegramBotToken || '');
-  const [telegramChatId, setTelegramChatId] = useState<string>(creds.webhooks?.telegramChatId || '');
-  const [isTestingWebhook, setIsTestingWebhook] = useState<boolean>(false);
-  const [webhookFeedback, setWebhookFeedback] = useState<string>('');
-
   const handleTestWebhook = async () => {
     setIsTestingWebhook(true);
     setWebhookFeedback('');
@@ -233,103 +295,14 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
       });
       const data = await res.json();
       if (data.success) {
-        setWebhookFeedback(data.message || '✅ Notificação enviada com sucesso!');
-        confetti({ particleCount: 35, spread: 50 });
+        setWebhookFeedback(data.message || 'Notificação enviada com sucesso.');
       } else {
-        setWebhookFeedback(`⚠️ ${data.error || data.message || 'Falha ao disparar webhook'}`);
+        setWebhookFeedback(`Aviso: ${data.error || data.message || 'Falha ao disparar webhook.'}`);
       }
     } catch (err: any) {
-      setWebhookFeedback(`❌ Erro: ${err.message}`);
+      setWebhookFeedback(`Erro: ${err.message}`);
     } finally {
       setIsTestingWebhook(false);
-    }
-  };
-
-  useEffect(() => {
-    if (credentials) {
-      setCreds(credentials);
-      if (credentials.webhooks) {
-        if (credentials.webhooks.discordWebhookUrl !== undefined) setDiscordWebhookUrl(credentials.webhooks.discordWebhookUrl);
-        if (credentials.webhooks.telegramBotToken !== undefined) setTelegramBotToken(credentials.webhooks.telegramBotToken);
-        if (credentials.webhooks.telegramChatId !== undefined) setTelegramChatId(credentials.webhooks.telegramChatId);
-      }
-    }
-  }, [credentials]);
-
-  // Listen for postMessage from /api/auth/google/callback popup with strict origin check
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) {
-        return;
-      }
-      if (event.data && event.data.type === 'GOOGLE_OAUTH_SUCCESS') {
-        setIsGooglePopupOpen(false);
-        setIsConnectingGoogle(false);
-        authFetch('/api/settings/credentials')
-          .then((r) => r.json())
-          .then((res) => {
-            if (res.credentials) {
-              setCreds((prev) => ({ ...prev, ...res.credentials }));
-            }
-          })
-          .catch(() => {});
-        setSaveFeedback('✅ Canal vinculado via Login do Google com sucesso!');
-        confetti({ particleCount: 60, spread: 70, origin: { y: 0.7 } });
-      }
-    };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, []);
-
-  // Quick-connect using code, redirect URL, refresh token, or existing server session
-  const handleGoogleQuickConnect = async (rawInput?: string, openPopupIfNeeded = false) => {
-    setIsConnectingGoogle(true);
-    try {
-      const res = await fetchJson<any>('/api/auth/google/quick-connect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: rawInput || '' }),
-      });
-
-      if (res.ok && res.data?.success && res.data?.youtube) {
-        const yt = res.data.youtube;
-        const updated = {
-          ...creds,
-          youtube: {
-            ...creds.youtube,
-            ...yt,
-            status: 'connected' as const,
-          },
-        };
-        setCreds(updated);
-        onSaveCredentials(updated);
-        setIsGooglePopupOpen(false);
-        setGoogleQuickPasteInput('');
-        setSaveFeedback(`✅ ${res.data.message || 'Canal conectado com sucesso!'}`);
-        setTestResults((prev) => ({
-          ...prev,
-          youtube: {
-            success: true,
-            message: `Conectado via Google: ${yt.channelTitle || res.data.accountName || 'Canal Ativo'}!`,
-            details: 'Sessão permanente ativa — o aplicativo renova o token sozinho em segundo plano.',
-          },
-        }));
-        confetti({ particleCount: 60, spread: 70, origin: { y: 0.7 } });
-        setTimeout(() => setSaveFeedback(''), 5000);
-        return true;
-      }
-
-      if (openPopupIfNeeded) {
-        openGoogleAuthPopup();
-      } else if (rawInput) {
-        setSaveFeedback(`⚠️ ${res.data?.error || 'Código inválido ou expirado.'}`);
-      }
-      return false;
-    } catch {
-      if (openPopupIfNeeded) openGoogleAuthPopup();
-      return false;
-    } finally {
-      setIsConnectingGoogle(false);
     }
   };
 
@@ -340,8 +313,8 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
     const top = window.screenY + (window.outerHeight - height) / 2;
     const params = new URLSearchParams();
     params.set('youtubeOAuth', '1');
-    if (creds.youtube.clientId) params.set('clientId', creds.youtube.clientId);
-    if (creds.youtube.clientSecret) params.set('clientSecret', creds.youtube.clientSecret);
+    if (credsRef.current.youtube.clientId) params.set('clientId', credsRef.current.youtube.clientId);
+    if (credsRef.current.youtube.clientSecret) params.set('clientSecret', credsRef.current.youtube.clientSecret);
 
     window.open(
       `/api/auth/google/login?${params.toString()}`,
@@ -349,6 +322,66 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
       `width=${width},height=${height},left=${left},top=${top},toolbar=no,menubar=no,location=yes,status=no`
     );
     setIsGooglePopupOpen(true);
+  };
+
+  // Accept res.data?.success cleanly (supporting both nested res.data.youtube and flat fields)
+  const handleGoogleQuickConnect = async (rawInput?: string, openPopupIfNeeded = false) => {
+    setIsConnectingGoogle(true);
+    try {
+      const res = await fetchJson<any>('/api/auth/google/quick-connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: rawInput || '' }),
+      });
+
+      if (res.ok && res.data?.success) {
+        const yt = res.data.youtube || {
+          accessToken: res.data.accessToken || credsRef.current.youtube.accessToken,
+          refreshToken: res.data.refreshToken || credsRef.current.youtube.refreshToken,
+          channelTitle: res.data.channelTitle || res.data.accountName || credsRef.current.youtube.channelTitle,
+          customUrl: res.data.customUrl || credsRef.current.youtube.customUrl,
+          avatar: res.data.avatar || credsRef.current.youtube.avatar,
+          verifiedAt: new Date().toLocaleTimeString('pt-BR'),
+        };
+
+        setCreds((prev) => {
+          const updated: PlatformCredentials = {
+            ...prev,
+            youtube: {
+              ...prev.youtube,
+              ...yt,
+              status: 'connected',
+            },
+          };
+          credsRef.current = updated;
+          onSaveCredentials(updated);
+          return updated;
+        });
+
+        setIsGooglePopupOpen(false);
+        setGoogleQuickPasteInput('');
+        setSaveFeedback(res.data.message || 'Canal conectado com sucesso.');
+        handleSetTestResult('youtube', {
+          success: true,
+          message: `Conectado: ${yt.channelTitle || res.data.accountName || 'Canal YouTube'}`,
+          details: 'Renovação automática ativa.',
+        });
+        setTimeout(() => setSaveFeedback(''), 4500);
+        return true;
+      }
+
+      if (openPopupIfNeeded) {
+        openGoogleAuthPopup();
+      } else if (rawInput) {
+        setSaveFeedback(res.data?.error || 'Código inválido ou expirado.');
+      }
+      return false;
+    } catch {
+      if (openPopupIfNeeded) openGoogleAuthPopup();
+      return false;
+    } finally {
+      setIsConnectingGoogle(false);
+    }
   };
 
   useEffect(() => {
@@ -365,9 +398,7 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
         ) {
           await handleGoogleQuickConnect(clipText, false);
         }
-      } catch {
-        // Clipboard permission not granted yet
-      }
+      } catch {}
     };
     window.addEventListener('focus', handleFocus);
     return () => window.removeEventListener('focus', handleFocus);
@@ -380,16 +411,15 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
   };
 
   const handleTestPlatform = async (platform: 'youtube' | 'instagram' | 'tiktok' | 'kwai') => {
-    const token = creds[platform]?.accessToken;
-    const refreshToken = (creds[platform] as any)?.refreshToken;
+    const current = credsRef.current;
+    const token = current[platform]?.accessToken;
+    const refreshToken = (current[platform] as any)?.refreshToken;
+
     if (!token?.trim() && !(platform === 'youtube' && refreshToken?.trim())) {
-      setTestResults((prev) => ({
-        ...prev,
-        [platform]: {
-          success: false,
-          message: 'Clique em "Entrar com o Google" ou insira o token antes de testar.',
-        },
-      }));
+      handleSetTestResult(platform, {
+        success: false,
+        message: 'Conecte sua conta ou informe o token antes de testar.',
+      });
       return;
     }
 
@@ -401,152 +431,155 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
         body: JSON.stringify({
           token: (token || '').trim(),
           refreshToken,
-          clientId: (creds[platform] as any).clientId,
-          clientSecret: (creds[platform] as any).clientSecret || (creds[platform] as any).appSecret,
+          clientId: (current[platform] as any)?.clientId,
+          clientSecret: (current[platform] as any)?.clientSecret || (current[platform] as any)?.appSecret,
         }),
       });
 
       const data = res.data || {};
 
       if (res.ok && data.valid) {
-        const platformUpdate: any = {
-          ...(creds[platform] || {}),
-          accessToken: data.accessToken || creds[platform]?.accessToken || '',
-          status: 'connected' as const,
-          avatar: data.avatar || (creds[platform] as any)?.avatar,
-          verifiedAt: new Date().toLocaleTimeString('pt-BR'),
-        };
+        setCreds((prev) => {
+          const platformUpdate: any = {
+            ...(prev[platform] || {}),
+            accessToken: data.accessToken || prev[platform]?.accessToken || '',
+            status: 'connected' as const,
+            avatar: data.avatar || (prev[platform] as any)?.avatar,
+            verifiedAt: new Date().toLocaleTimeString('pt-BR'),
+          };
 
-        if (platform === 'youtube') {
-          platformUpdate.channelTitle = data.accountName || creds.youtube?.channelTitle;
-          if (data.refreshToken) platformUpdate.refreshToken = data.refreshToken;
-          if (data.customUrl) platformUpdate.customUrl = data.customUrl;
-        } else if (platform === 'instagram') {
-          platformUpdate.accountName = data.accountName || creds.instagram?.accountName;
-        } else if (platform === 'tiktok') {
-          platformUpdate.displayName = data.accountName || creds.tiktok?.displayName;
-        } else if (platform === 'kwai') {
-          platformUpdate.accountName = data.accountName || creds.kwai?.accountName || '@kwai_criador';
-        }
+          if (platform === 'youtube') {
+            platformUpdate.channelTitle = data.accountName || prev.youtube?.channelTitle;
+            if (data.refreshToken) platformUpdate.refreshToken = data.refreshToken;
+            if (data.customUrl) platformUpdate.customUrl = data.customUrl;
+          } else if (platform === 'instagram') {
+            platformUpdate.accountName = data.accountName || prev.instagram?.accountName;
+          } else if (platform === 'tiktok') {
+            platformUpdate.displayName = data.accountName || prev.tiktok?.displayName;
+          } else if (platform === 'kwai') {
+            platformUpdate.accountName = data.accountName || prev.kwai?.accountName || '@kwai_criador';
+          }
 
-        const updated = {
-          ...creds,
-          [platform]: platformUpdate,
-        };
-        setCreds(updated);
-        onSaveCredentials(updated);
+          const updated = { ...prev, [platform]: platformUpdate };
+          credsRef.current = updated;
+          onSaveCredentials(updated);
+          return updated;
+        });
 
-        setTestResults((prev) => ({
-          ...prev,
-          [platform]: {
-            success: true,
-            message: `Conectado com sucesso: ${data.accountName || 'Conta Ativa'}!`,
-            details: data.details,
-          },
-        }));
-        confetti({ particleCount: 40, spread: 50, origin: { y: 0.7 } });
+        handleSetTestResult(platform, {
+          success: true,
+          message: `Conectado: ${data.accountName || 'Conta ativa'}`,
+          details: data.details,
+        });
       } else {
-        const updated = {
-          ...creds,
-          [platform]: {
-            ...(creds[platform] || {}),
-            status: 'error' as const,
-          },
-        };
-        setCreds(updated);
-        onSaveCredentials(updated);
+        setCreds((prev) => {
+          const updated = {
+            ...prev,
+            [platform]: {
+              ...(prev[platform] || {}),
+              status: 'error' as const,
+            },
+          };
+          credsRef.current = updated;
+          onSaveCredentials(updated);
+          return updated;
+        });
 
-        setTestResults((prev) => ({
-          ...prev,
-          [platform]: {
-            success: false,
-            message: data.error || res.error || 'Token inválido ou expirado.',
-            isAuthCode: Boolean(data.isAuthCode),
-            hint: data.hint,
-          },
-        }));
+        handleSetTestResult(platform, {
+          success: false,
+          message: data.error || res.error || 'Token inválido ou expirado.',
+          isAuthCode: Boolean(data.isAuthCode),
+          hint: data.hint,
+        });
       }
     } catch (e: any) {
-      setTestResults((prev) => ({
-        ...prev,
-        [platform]: {
-          success: false,
-          message: `Erro na requisição: ${e.message}`,
-        },
-      }));
+      handleSetTestResult(platform, {
+        success: false,
+        message: `Erro na verificação: ${e.message}`,
+      });
     } finally {
       setTestingPlatform(null);
     }
   };
 
+  // Sequential test avoids race conditions and preserves every platform's updated state
   const handleTestAll = async () => {
-    await Promise.all([
-      creds.youtube.accessToken ? handleTestPlatform('youtube') : null,
-      creds.instagram.accessToken ? handleTestPlatform('instagram') : null,
-      creds.tiktok.accessToken ? handleTestPlatform('tiktok') : null,
-      creds.kwai?.accessToken ? handleTestPlatform('kwai') : null,
-    ]);
+    setIsTestingAll(true);
+    try {
+      const current = credsRef.current;
+      const targets: ('youtube' | 'instagram' | 'tiktok' | 'kwai')[] = [];
+      if (current.youtube?.accessToken || current.youtube?.refreshToken) targets.push('youtube');
+      if (current.instagram?.accessToken) targets.push('instagram');
+      if (current.tiktok?.accessToken) targets.push('tiktok');
+      if (current.kwai?.accessToken) targets.push('kwai');
+
+      for (const platform of targets) {
+        await handleTestPlatform(platform);
+      }
+    } finally {
+      setIsTestingAll(false);
+    }
   };
 
   const handleDisconnect = (platform: 'youtube' | 'instagram' | 'tiktok' | 'kwai') => {
-    const updated = {
-      ...creds,
-      [platform]: {
-        accessToken: '',
-        clientId: '',
-        clientSecret: '',
-        status: 'disconnected' as const,
-        channelTitle: '',
-        accountName: '',
-        displayName: '',
-        avatar: '',
-        verifiedAt: '',
-      },
-    };
-    setCreds(updated);
-    onSaveCredentials(updated);
-    setTestResults((prev) => ({
-      ...prev,
-      [platform]: {
-        success: false,
-        message: 'Credencial desconectada e limpa.',
-      },
-    }));
+    setCreds((prev) => {
+      const updated = {
+        ...prev,
+        [platform]: {
+          accessToken: '',
+          clientId: '',
+          clientSecret: '',
+          status: 'disconnected' as const,
+          channelTitle: '',
+          accountName: '',
+          displayName: '',
+          avatar: '',
+          verifiedAt: '',
+        },
+      };
+      credsRef.current = updated;
+      onSaveCredentials(updated);
+      return updated;
+    });
+    handleSetTestResult(platform, {
+      success: false,
+      message: 'Conta desconectada.',
+    });
   };
 
   const handleActivateDemoYouTube = () => {
     const demoToken = 'demo_youtube_shorts_verified_token';
-    const updated = {
-      ...creds,
-      youtube: {
-        accessToken: demoToken,
-        clientId: 'demo-client-id.apps.googleusercontent.com',
-        clientSecret: 'demo-client-secret',
-        status: 'connected' as const,
-        channelTitle: 'Canal YouTube (Modo Demonstração)',
-        accountName: '@canal.demonstracao',
-        avatar: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=100&auto=format&fit=crop&q=60',
-        verifiedAt: new Date().toLocaleTimeString('pt-BR'),
-      },
-    };
-    setCreds(updated);
-    onSaveCredentials(updated);
-    setTestResults((prev) => ({
-      ...prev,
-      youtube: {
-        success: true,
-        message: 'Modo Demonstração do YouTube ativado com sucesso!',
-        details: 'Você já pode testar toda a fila de postagem e os fluxos de Shorts sem configurar chaves no Google Cloud.',
-      },
-    }));
-    setSaveFeedback('✅ Modo Demonstração do YouTube ativado!');
-    confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
+    setCreds((prev) => {
+      const updated: PlatformCredentials = {
+        ...prev,
+        youtube: {
+          accessToken: demoToken,
+          clientId: 'demo-client-id.apps.googleusercontent.com',
+          clientSecret: 'demo-client-secret',
+          status: 'connected',
+          channelTitle: 'Canal YouTube (Modo Teste)',
+          accountName: '@canal.demonstracao',
+          avatar: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=100&auto=format&fit=crop&q=60',
+          verifiedAt: new Date().toLocaleTimeString('pt-BR'),
+        },
+      };
+      credsRef.current = updated;
+      onSaveCredentials(updated);
+      return updated;
+    });
+
+    handleSetTestResult('youtube', {
+      success: true,
+      message: 'Modo teste do YouTube ativado.',
+      details: 'Você já pode testar a fila de publicação sem configurar chaves.',
+    });
+    setSaveFeedback('Modo teste do YouTube ativado.');
     setTimeout(() => setSaveFeedback(''), 3500);
   };
 
   const handleSaveAll = () => {
-    const updated = {
-      ...creds,
+    const updated: PlatformCredentials = {
+      ...credsRef.current,
       aiConfig,
       webhooks: {
         discordWebhookUrl,
@@ -555,17 +588,17 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
       },
     };
     setCreds(updated);
+    credsRef.current = updated;
     onSaveCredentials(updated);
-    setSaveFeedback('✅ Todas as credenciais, IA e webhooks foram salvos e sincronizados com sucesso!');
-    confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
-    setTimeout(() => setSaveFeedback(''), 3500);
+    setSaveFeedback('Configurações salvas.');
+    setTimeout(() => setSaveFeedback(''), 3000);
   };
 
   const handleExportBackup = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(creds, null, 2));
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(credsRef.current, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `viral_shorts_credentials_backup_${Date.now()}.json`);
+    downloadAnchor.setAttribute('download', `viralshorts_config_backup_${Date.now()}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -578,15 +611,16 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
     reader.onload = (event) => {
       try {
         const imported = JSON.parse(event.target?.result as string);
-        if (imported.youtube || imported.instagram || imported.tiktok) {
-          const merged = { ...creds, ...imported };
+        if (imported.youtube || imported.instagram || imported.tiktok || imported.kwai) {
+          const merged = { ...credsRef.current, ...imported };
           setCreds(merged);
+          credsRef.current = merged;
           onSaveCredentials(merged);
-          setSaveFeedback('✅ Backup de credenciais restaurado com sucesso!');
+          setSaveFeedback('Backup restaurado com sucesso.');
           setTimeout(() => setSaveFeedback(''), 3500);
         }
       } catch {
-        setSaveFeedback('❌ Arquivo de backup JSON inválido.');
+        setSaveFeedback('Arquivo JSON inválido.');
         setTimeout(() => setSaveFeedback(''), 3500);
       }
     };
@@ -601,216 +635,207 @@ export const ConnectionSettings: React.FC<ConnectionSettingsProps> = ({
   ].filter(Boolean).length;
 
   return (
-    <div className="space-y-6 animate-fadeIn max-w-5xl mx-auto">
-      {/* Sleek Top Navigation Return Bar */}
-      {onNavigateToTab && (
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#12131b] border border-zinc-800 rounded-2xl shadow-sm">
-          <button
-            onClick={() => onNavigateToTab('publish')}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 hover:text-white border border-zinc-700/80 text-xs font-bold transition cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4 text-purple-400" />
-            <span>← Voltar para Publicação & Fila</span>
-          </button>
-
-          <div className="flex items-center gap-2 text-xs text-zinc-400">
+    <div className="space-y-6 animate-fadeIn max-w-4xl mx-auto">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-zinc-800/80">
+        <div>
+          {onNavigateToTab && (
             <button
-              onClick={() => onNavigateToTab('editor')}
-              className="hover:text-purple-300 transition underline underline-offset-4 cursor-pointer"
+              type="button"
+              onClick={() => onNavigateToTab('publish')}
+              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white mb-2 transition cursor-pointer"
             >
-              Ir ao Editor 9:16
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Voltar para Publicar</span>
             </button>
-            <span>•</span>
-            <button
-              onClick={() => onNavigateToTab('analyze')}
-              className="hover:text-pink-300 transition underline underline-offset-4 cursor-pointer"
-            >
-              Detecção IA
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Top Banner Header */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#141226] via-[#1a142e] to-[#251433] border border-purple-900/40 p-6 sm:p-8 shadow-2xl">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative z-10">
-          <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-fuchsia-500/10 border border-fuchsia-500/30 text-pink-300 mb-3">
-              <ShieldCheck className="w-3.5 h-3.5 text-pink-400" />
-              Central de Credenciais & APIs Oficiais
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-              Configurações de Conexão das Plataformas
-            </h2>
-            <p className="text-xs sm:text-sm text-zinc-300 mt-1 max-w-2xl">
-              Insira e gerencie as credenciais OAuth e Access Tokens oficiais do YouTube, Instagram e TikTok. Os tokens são salvos com segurança no seu navegador e sincronizados com o backend para publicações automáticas de Shorts e Reels.
-            </p>
-          </div>
-
-          <div className="flex flex-col items-end gap-2 shrink-0">
-            <div className="px-3.5 py-1.5 rounded-xl bg-zinc-900/90 border border-zinc-700/80 flex items-center gap-2">
-              <span className={`w-2.5 h-2.5 rounded-full ${connectedCount > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-600'}`} />
-              <span className="text-xs font-bold text-white font-mono">
-                {connectedCount} de 3 Conectadas
-              </span>
-            </div>
-
-            <button
-              onClick={handleTestAll}
-              disabled={!!testingPlatform}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:opacity-90 text-white text-xs font-bold transition shadow-md shadow-pink-900/30 cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${testingPlatform ? 'animate-spin' : ''}`} />
-              <span>Testar Todas</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* PWA Desktop Install Banner */}
-      <PWAInstallButton variant="banner" />
-
-      {/* Auto-Save & Zero-Backup Reassurance Box */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 bg-emerald-950/20 border border-emerald-500/30 rounded-2xl">
-        <div className="flex items-start sm:items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-            <CloudCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <h4 className="text-xs font-bold text-white flex items-center gap-2">
-              Salvamento Automático Permanente Ativo
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                Backup Manual Desnecessário
-              </span>
-            </h4>
-            <p className="text-[11px] text-zinc-300 mt-0.5">
-              Todas as suas credenciais, chaves de API, cortes favoritados e fila de postagem são gravados de forma redundante e contínua no navegador e no disco do servidor. Você não precisa se preocupar em salvar cópias de backup manualmente.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Global Actions Bar: Save, Export, Import */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-[#141520] border border-zinc-800 rounded-2xl">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleSaveAll}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#7000ff] to-[#ff0055] text-white text-xs font-extrabold shadow-lg shadow-purple-900/30 hover:scale-[1.01] active:scale-[0.99] transition cursor-pointer"
-          >
-            <Check className="w-4 h-4" />
-            <span>Salvar Todas as Configurações</span>
-          </button>
-
-          {saveFeedback && (
-            <span className="text-xs text-emerald-400 font-semibold animate-fadeIn">
-              {saveFeedback}
-            </span>
           )}
+          <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">Configurações</h2>
+          <p className="text-sm text-zinc-400 mt-0.5">
+            Conecte suas redes sociais, escolha o motor de IA e configure notificações.
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleExportBackup}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-700/60 text-zinc-300 hover:text-white text-xs font-semibold transition cursor-pointer"
-            title="Exportar arquivo JSON com as credenciais salvas"
-          >
-            <Download className="w-3.5 h-3.5 text-purple-400" />
-            <span>Exportar Backup</span>
-          </button>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <span className="px-3 py-1.5 rounded-xl bg-[#13141f] border border-zinc-800 text-xs font-medium text-zinc-200 tabular-nums">
+            {connectedCount} de 4 Conectadas
+          </span>
 
-          <label className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-700/60 text-zinc-300 hover:text-white text-xs font-semibold transition cursor-pointer">
-            <Upload className="w-3.5 h-3.5 text-pink-400" />
-            <span>Importar Backup</span>
-            <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
-          </label>
+          <button
+            type="button"
+            onClick={handleSaveAll}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition cursor-pointer"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>Salvar</span>
+          </button>
         </div>
       </div>
 
-      {/* Platform Cards Grid */}
-      <div className="space-y-6">
-        <AiProviderSettingsCard
-          aiConfig={aiConfig}
-          setAiConfig={setAiConfig}
-          creds={creds}
-          setCreds={setCreds}
-          onSaveCredentials={onSaveCredentials}
-          geminiApiKey={geminiApiKey}
-          setGeminiApiKey={setGeminiApiKey}
-          geminiStatus={{
-            configured: geminiStatus.configured,
-            model: geminiStatus.model,
-            testing: geminiStatus.testing,
-            message: geminiStatus.message || '',
-          }}
-          handleVerifyGemini={handleVerifyGemini}
-          isTestingLocalAi={isTestingLocalAi}
-          handleTestLocalAi={handleTestLocalAi}
-          localAiFeedback={localAiFeedback}
-        />
-
-        <YouTubeSettingsCard
-          creds={creds}
-          setCreds={setCreds}
-          onSaveCredentials={onSaveCredentials}
-          showTokens={showTokens}
-          setShowTokens={setShowTokens}
-          handleDisconnect={handleDisconnect}
-          handleTestPlatform={handleTestPlatform}
-          testingPlatform={testingPlatform}
-          testResults={testResults}
-          handleActivateDemoYouTube={handleActivateDemoYouTube}
-          copiedScope={copiedScope}
-          handleCopyScope={handleCopyScope}
-          isConnectingGoogle={isConnectingGoogle}
-          handleGoogleQuickConnect={handleGoogleQuickConnect}
-          isGooglePopupOpen={isGooglePopupOpen}
-          setIsGooglePopupOpen={setIsGooglePopupOpen}
-          openGoogleAuthPopup={openGoogleAuthPopup}
-          googleQuickPasteInput={googleQuickPasteInput}
-          setGoogleQuickPasteInput={setGoogleQuickPasteInput}
-          onNavigateToTab={onNavigateToTab}
-        />
-
-        <SocialPlatformsSettingsCard
-          creds={creds}
-          setCreds={setCreds}
-          onSaveCredentials={onSaveCredentials}
-          showTokens={showTokens}
-          setShowTokens={setShowTokens}
-          handleDisconnect={handleDisconnect}
-          handleTestPlatform={handleTestPlatform}
-          testingPlatform={testingPlatform}
-          testResults={testResults}
-          setIsTikTokGuideOpen={setIsTikTokGuideOpen}
-        />
-
-        <WebhookSettingsCard
-          discordWebhookUrl={discordWebhookUrl}
-          setDiscordWebhookUrl={setDiscordWebhookUrl}
-          telegramBotToken={telegramBotToken}
-          setTelegramBotToken={setTelegramBotToken}
-          telegramChatId={telegramChatId}
-          setTelegramChatId={setTelegramChatId}
-          handleTestWebhook={handleTestWebhook}
-          isTestingWebhook={isTestingWebhook}
-          webhookFeedback={webhookFeedback}
-        />
-      </div>
-
-      {/* Footer Navigation Back to Publishing */}
-      {onNavigateToTab && (
-        <div className="pt-4 flex justify-end">
-          <button
-            onClick={() => onNavigateToTab('publish')}
-            className="flex items-center gap-2 px-6 py-3 rounded-2xl bg-gradient-to-r from-[#7000ff] to-[#ff0055] text-white text-xs font-bold shadow-lg shadow-purple-900/30 hover:opacity-95 transition cursor-pointer"
-          >
-            <span>Voltar para Central de Publicação</span>
-            <ExternalLink className="w-4 h-4" />
-          </button>
+      {saveFeedback && (
+        <div
+          role="status"
+          className="px-4 py-2.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-emerald-300 text-xs font-medium animate-fadeIn"
+        >
+          {saveFeedback}
         </div>
       )}
 
-      {/* Modais de Ajuda Legal e Revisão do TikTok */}
+      {/* 3 Clean Sub-tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="Seções de configurações" className="flex items-center gap-1 p-1 bg-[#13141f] border border-zinc-800 rounded-xl">
+          {[
+            { id: 'social' as const, label: 'Redes Sociais', icon: <Share2 className="w-3.5 h-3.5" /> },
+            { id: 'ai' as const, label: 'Inteligência Artificial', icon: <Cpu className="w-3.5 h-3.5" /> },
+            { id: 'app' as const, label: 'Notificações & App', icon: <Bell className="w-3.5 h-3.5" /> },
+          ].map((tab) => {
+            const active = settingsSubTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSettingsSubTab(tab.id)}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  active
+                    ? 'bg-violet-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {settingsSubTab === 'social' && (
+          <button
+            type="button"
+            onClick={handleTestAll}
+            disabled={isTestingAll || Boolean(testingPlatform)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-medium transition disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isTestingAll || testingPlatform ? 'animate-spin' : ''}`} />
+            <span>{isTestingAll ? 'Testando...' : 'Testar conexões'}</span>
+          </button>
+        )}
+      </div>
+
+      {/* TAB 1: REDES SOCIAIS */}
+      {settingsSubTab === 'social' && (
+        <div className="space-y-5 animate-fadeIn">
+          <YouTubeSettingsCard
+            creds={creds}
+            setCreds={setCreds}
+            onSaveCredentials={onSaveCredentials}
+            showTokens={showTokens}
+            setShowTokens={setShowTokens}
+            handleDisconnect={handleDisconnect}
+            handleTestPlatform={handleTestPlatform}
+            testingPlatform={testingPlatform}
+            testResults={testResults}
+            handleActivateDemoYouTube={handleActivateDemoYouTube}
+            copiedScope={copiedScope}
+            handleCopyScope={handleCopyScope}
+            isConnectingGoogle={isConnectingGoogle}
+            handleGoogleQuickConnect={handleGoogleQuickConnect}
+            isGooglePopupOpen={isGooglePopupOpen}
+            setIsGooglePopupOpen={setIsGooglePopupOpen}
+            openGoogleAuthPopup={openGoogleAuthPopup}
+            googleQuickPasteInput={googleQuickPasteInput}
+            setGoogleQuickPasteInput={setGoogleQuickPasteInput}
+            onNavigateToTab={onNavigateToTab}
+          />
+
+          <SocialPlatformsSettingsCard
+            creds={creds}
+            setCreds={setCreds}
+            onSaveCredentials={onSaveCredentials}
+            showTokens={showTokens}
+            setShowTokens={setShowTokens}
+            handleDisconnect={handleDisconnect}
+            handleTestPlatform={handleTestPlatform}
+            testingPlatform={testingPlatform}
+            testResults={testResults}
+            onSetTestResult={handleSetTestResult}
+            setIsTikTokGuideOpen={setIsTikTokGuideOpen}
+          />
+        </div>
+      )}
+
+      {/* TAB 2: INTELIGÊNCIA ARTIFICIAL */}
+      {settingsSubTab === 'ai' && (
+        <div className="space-y-5 animate-fadeIn">
+          <AiProviderSettingsCard
+            aiConfig={aiConfig}
+            setAiConfig={setAiConfig}
+            creds={creds}
+            setCreds={setCreds}
+            onSaveCredentials={onSaveCredentials}
+            geminiApiKey={geminiApiKey}
+            setGeminiApiKey={setGeminiApiKey}
+            geminiStatus={{
+              configured: geminiStatus.configured,
+              model: geminiStatus.model,
+              testing: geminiStatus.testing,
+              message: geminiStatus.message || '',
+            }}
+            handleVerifyGemini={handleVerifyGemini}
+            isTestingLocalAi={isTestingLocalAi}
+            handleTestLocalAi={handleTestLocalAi}
+            localAiFeedback={localAiFeedback}
+          />
+        </div>
+      )}
+
+      {/* TAB 3: NOTIFICAÇÕES & APP */}
+      {settingsSubTab === 'app' && (
+        <div className="space-y-5 animate-fadeIn">
+          <WebhookSettingsCard
+            discordWebhookUrl={discordWebhookUrl}
+            setDiscordWebhookUrl={setDiscordWebhookUrl}
+            telegramBotToken={telegramBotToken}
+            setTelegramBotToken={setTelegramBotToken}
+            telegramChatId={telegramChatId}
+            setTelegramChatId={setTelegramChatId}
+            handleTestWebhook={handleTestWebhook}
+            isTestingWebhook={isTestingWebhook}
+            webhookFeedback={webhookFeedback}
+          />
+
+          {/* PWA Install Section */}
+          <PWAInstallButton variant="banner" />
+
+          {/* Backup Export / Import Card */}
+          <div className="bg-[#13141f] border border-zinc-800/90 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Backup de configurações</h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Exporte ou importe suas configurações em formato JSON para migrar entre ambientes.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportBackup}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-medium transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-violet-400" />
+                <span>Exportar</span>
+              </button>
+
+              <label className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-medium transition cursor-pointer">
+                <Upload className="w-3.5 h-3.5 text-violet-400" />
+                <span>Importar</span>
+                <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modals */}
       <TikTokReviewGuideModal
         isOpen={isTikTokGuideOpen}
         onClose={() => setIsTikTokGuideOpen(false)}

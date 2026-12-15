@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   ShieldCheck,
@@ -27,6 +27,12 @@ export const LegalPagesModal: React.FC<LegalPagesModalProps> = ({
   const [activeTab, setActiveTab] = useState<'privacy' | 'terms' | 'hosting'>(defaultTab);
   const [language, setLanguage] = useState<'en' | 'pt'>('en');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(defaultTab);
+    }
+  }, [isOpen, defaultTab]);
 
   if (!isOpen) return null;
 

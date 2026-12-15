@@ -170,33 +170,24 @@ export const AiProviderSettingsCard: React.FC<AiProviderSettingsCardProps> = ({
             </p>
           </button>
 
-          {/* Option 3: Claude / OpenAI */}
+          {/* Option 3: OpenAI / Claude (Coming Soon - Disabled) */}
           <button
             type="button"
-            onClick={() => {
-              const updated: AiProviderConfig = { ...aiConfig, provider: 'openai' };
-              setAiConfig(updated);
-              const newCreds = { ...creds, aiConfig: updated };
-              setCreds(newCreds);
-              onSaveCredentials(newCreds);
-            }}
-            className={`p-3.5 rounded-2xl border text-left transition-all ${
-              aiConfig.provider === 'openai' || aiConfig.provider === 'anthropic'
-                ? 'bg-emerald-950/40 border-emerald-400 text-white shadow-lg shadow-emerald-950/40 ring-1 ring-emerald-500/30'
-                : 'bg-[#0f1017] border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
-            }`}
+            disabled
+            aria-disabled="true"
+            className="p-3.5 rounded-2xl border text-left bg-[#0f1017]/60 border-zinc-800/70 text-zinc-500 opacity-60 cursor-not-allowed"
           >
             <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-black text-white flex items-center gap-1.5">
-                <Server className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="text-xs font-bold text-zinc-400 flex items-center gap-1.5">
+                <Server className="w-3.5 h-3.5 text-zinc-500" />
                 OpenAI / Claude
               </span>
-              <span className="text-[9px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-bold">
-                Custom API
+              <span className="text-[9px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-semibold">
+                Em breve
               </span>
             </div>
-            <p className="text-[11px] text-zinc-400 leading-snug">
-              Suporte a chaves de terceiros (Anthropic Claude 3.5 Sonnet / OpenAI GPT-4o).
+            <p className="text-[11px] text-zinc-500 leading-snug">
+              Integração direta com OpenAI GPT e Anthropic Claude em desenvolvimento.
             </p>
           </button>
         </div>
@@ -471,49 +462,10 @@ export const AiProviderSettingsCard: React.FC<AiProviderSettingsCardProps> = ({
         </div>
       )}
 
-      {/* PANEL C: OPENAI & CLAUDE CUSTOM API CONFIGURATION */}
+      {/* PANEL C: OPENAI & CLAUDE (EM BREVE) */}
       {(aiConfig.provider === 'openai' || aiConfig.provider === 'anthropic') && (
-        <div className="space-y-4 p-5 bg-[#0e0f17] border border-emerald-500/30 rounded-2xl animate-fadeIn">
-          <div className="space-y-1">
-            <span className="text-xs font-bold text-white flex items-center gap-2">
-              <Server className="w-4 h-4 text-emerald-400" />
-              APIs de Terceiros (OpenAI & Anthropic Claude)
-            </span>
-            <p className="text-[11px] text-zinc-400">
-              Informe sua chave de API para direcionar as análises semânticas e geração de legendas para o Claude ou
-              GPT.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-zinc-300">OpenAI API Key (sk-...)</label>
-              <input
-                type="password"
-                value={aiConfig.openaiApiKey || ''}
-                onChange={(e) => {
-                  const updated = { ...aiConfig, openaiApiKey: e.target.value };
-                  setAiConfig(updated);
-                }}
-                placeholder="sk-proj-..."
-                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-xl px-4 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500 font-mono"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-zinc-300">Anthropic Claude API Key (sk-ant-...)</label>
-              <input
-                type="password"
-                value={aiConfig.anthropicApiKey || ''}
-                onChange={(e) => {
-                  const updated = { ...aiConfig, anthropicApiKey: e.target.value };
-                  setAiConfig(updated);
-                }}
-                placeholder="sk-ant-..."
-                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-xl px-4 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500 font-mono"
-              />
-            </div>
-          </div>
+        <div className="p-4 bg-[#0e0f17] border border-zinc-800 rounded-2xl text-xs text-zinc-400">
+          O suporte para OpenAI e Anthropic Claude chegará em breve. Utilize Google Gemini ou Ollama Local.
         </div>
       )}
     </div>
