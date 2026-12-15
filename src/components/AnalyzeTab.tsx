@@ -1,34 +1,21 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Zap,
   Sparkles,
   Play,
-  FileText,
   Clock,
   Flame,
   Check,
   Copy,
   Scissors,
-  ArrowRight,
-  AlertCircle,
-  Brain,
-  CheckCircle2,
-  Share2,
-  Mic,
-  Users,
-  Layout,
-  Smartphone,
-  Trash2,
   X,
   Download,
-  Filter,
   CheckSquare,
   Square,
-  Package,
   RefreshCw,
   Search,
-  ExternalLink,
-  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  AlertCircle,
 } from 'lucide-react';
 import { VideoInfo, ViralCut, AutoPostSettings, CutIntent, BatchRenderJob } from '../types';
 import { fetchJson, authFetch, formatBackendErrorMessage } from '../utils/api';
@@ -44,7 +31,7 @@ interface AnalyzeTabProps {
   userPrompt: string;
   setUserPrompt: (prompt: string) => void;
   viralCuts: ViralCut[];
-  setViralCuts: (cuts: ViralCut[]) => void;
+  setViralCuts: React.Dispatch<React.SetStateAction<ViralCut[]>>;
   onOpenCutInEditor: (cut: ViralCut) => void;
   autoPostSettings?: AutoPostSettings;
   onUpdateAutoPostSettings?: (newSettings: Partial<AutoPostSettings>) => void;
@@ -58,17 +45,17 @@ interface AnalyzeTabProps {
 
 const PRESET_VIDEOS = [
   {
-    name: 'Os Sócios: Poder da Disciplina',
+    name: 'Os Sócios: Disciplina',
     url: 'https://www.youtube.com/watch?v=B57eOqeLVfc',
     prompt: 'focar em disciplina inabalável, foco contra distrações e rotina de alta performance',
   },
   {
-    name: 'PrimoCast: Segredos de Negócios',
+    name: 'PrimoCast: Negócios',
     url: 'https://www.youtube.com/watch?v=2ZIpFytCSVc',
     prompt: 'focar em lições de riqueza, mentalidade e frases de alto impacto',
   },
   {
-    name: 'Huberman: Otimização Cerebral',
+    name: 'Huberman: Foco Cerebral',
     url: 'https://www.youtube.com/watch?v=QmOF0crdyRU',
     prompt: 'focar em protocolos científicos rápidos de saúde e energia imediata',
   },
@@ -87,6 +74,17 @@ const CATEGORIES = [
   'Frase de impacto',
 ];
 
+const INTENTS: { id: CutIntent; label: string }[] = [
+  { id: 'viral_hook', label: 'Gancho' },
+  { id: 'storytelling', label: 'História' },
+  { id: 'controversy', label: 'Debate' },
+  { id: 'comedy', label: 'Humor' },
+  { id: 'educational', label: 'Educativo' },
+  { id: 'motivational', label: 'Foco' },
+];
+
+const CUT_PRESETS = [5, 8, 12, 20, 30];
+
 export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
   videoUrl,
   setVideoUrl,
@@ -100,12 +98,8 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
   setViralCuts,
   onOpenCutInEditor,
   autoPostSettings,
-  onUpdateAutoPostSettings,
   onEnqueueCuts,
-  onEnqueueSingleCut,
   onNavigateToPublish,
-  queueCount = 0,
-  onClearEditQueue,
   onDeleteEditCut,
 }) => {
   const [cutsCount, setCutsCount] = useState<number>(8);
@@ -118,24 +112,39 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
   const [copiedCutId, setCopiedCutId] = useState<string | null>(null);
   const [transcriptNotice, setTranscriptNotice] = useState<string>('');
   const [queueNotice, setQueueNotice] = useState<{ count: number; message: string } | null>(null);
-  const [confirmClearEditCuts, setConfirmClearEditCuts] = useState<boolean>(false);
 
-  // Selection & Filtering State
+  // Selection, Details & Filtering State
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [expandedCutIds, setExpandedCutIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Todos');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<'all' | 'selected' | 'rendered' | 'pending' | 'failed'>('all');
-  const [sortBy, setSortBy] = useState<'score' | 'time' | 'duration' | 'recent'>('score');
+  const [sortBy, setSortBy] = useState<'time' | 'score' | 'duration'>('time');
 
-  // Preview & Render Modal State
-  const [previewingCut, setPreviewingCut] = useState<ViralCut | null>(null);
+  // Preview & Render Modal State (tracked by ID so modal stays live when render finishes)
+  const [previewingCutId, setPreviewingCutId] = useState<string | null>(null);
   const [renderingCutIds, setRenderingCutIds] = useState<Set<string>>(new Set());
 
   // Batch Job State
   const [activeBatchJob, setActiveBatchJob] = useState<BatchRenderJob | null>(null);
   const [isPackagingZip, setIsPackagingZip] = useState<boolean>(false);
+  const zipPollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Sync custom input
+  const previewingCut = useMemo(
+    () => (previewingCutId ? viralCuts.find((c) => c.id === previewingCutId) || null : null),
+    [viralCuts, previewingCutId]
+  );
+
+  // Clear ZIP polling timer on unmount
+  useEffect(() => {
+    return () => {
+      if (zipPollIntervalRef.current) {
+        clearInterval(zipPollIntervalRef.current);
+        zipPollIntervalRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     setCustomCutsInput(String(cutsCount));
   }, [cutsCount]);
@@ -144,7 +153,7 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
   const handleFetchVideoInfo = async (urlToFetch: string = videoUrl) => {
     if (!urlToFetch.trim()) return;
     setIsLoadingInfo(true);
-    setStatusMessage('Buscando informações do vídeo no YouTube...');
+    setStatusMessage('Carregando informações do vídeo...');
     try {
       const res = await fetchJson<any>('/api/video-info', {
         method: 'POST',
@@ -161,9 +170,8 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
       } else {
         setStatusMessage(`Aviso: ${data?.error || res.error || 'Não foi possível carregar os dados do vídeo.'}`);
       }
-    } catch (err: any) {
-      console.error(err);
-      setStatusMessage('Erro ao conectar ao serviço do YouTube.');
+    } catch {
+      setStatusMessage('Erro ao conectar ao YouTube.');
     } finally {
       setIsLoadingInfo(false);
     }
@@ -173,7 +181,6 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
   const handleFetchTranscript = async (urlToFetch: string = videoUrl) => {
     if (!urlToFetch.trim()) return;
     setIsLoadingTranscript(true);
-    setStatusMessage('Buscando transcrição e legendas com timestamps...');
     setTranscriptNotice('');
     try {
       const res = await fetchJson<any>('/api/transcript', {
@@ -184,18 +191,16 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
       const data = res.data;
       if (res.ok && data?.transcript) {
         setTranscript(data.transcript);
-        setStatusMessage(`Transcrição obtida com sucesso! (${data.count} falas registradas).`);
+        setStatusMessage(`Transcrição carregada (${data.count} falas).`);
       } else {
         setTranscriptNotice(
           data?.message ||
             res.error ||
-            'Não foram encontradas legendas automáticas. A IA analisará o vídeo distribuindo os cortes ao longo do tempo.'
+            'Legendas automáticas indisponíveis; a IA distribuirá os cortes ao longo do vídeo.'
         );
-        setStatusMessage('Transcrição automática restrita no YouTube.');
       }
-    } catch (err: any) {
-      console.error(err);
-      setStatusMessage('Falha ao obter transcrição automática.');
+    } catch {
+      setTranscriptNotice('Não foi possível obter a transcrição automática.');
     } finally {
       setIsLoadingTranscript(false);
     }
@@ -204,12 +209,14 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
   // Run AI Viral Cut Analysis
   const handleRunAnalysis = async () => {
     if (!videoUrl.trim()) {
-      setStatusMessage('Insira a URL ou ID do vídeo do YouTube primeiro.');
+      setStatusMessage('Insira o link de um vídeo do YouTube primeiro.');
       return;
     }
 
+    const safeCount = Math.max(1, Math.min(30, cutsCount));
     setIsAnalyzing(true);
-    setStatusMessage(`Enviando para o Gemini analisar ${cutsCount} momentos por todo o vídeo...`);
+    setQueueNotice(null);
+    setStatusMessage(`Analisando o vídeo para gerar ${safeCount} cortes...`);
 
     try {
       const res = await fetchJson<any>('/api/analyze', {
@@ -222,30 +229,27 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
           intent: cutIntent,
           videoTitle: videoInfo?.title,
           channelName: videoInfo?.author,
-          cutsCount,
+          cutsCount: safeCount,
         }),
       });
 
       const data = res.data;
       if (res.ok && data?.cuts && data.cuts.length > 0) {
         setViralCuts(data.cuts);
-        // By default select all freshly generated cuts
         setSelectedIds(new Set(data.cuts.map((c: ViralCut) => c.id)));
-        setStatusMessage(`✅ Sucesso! ${data.cuts.length} cortes virais identificados e distribuídos ao longo do podcast.`);
+        setStatusMessage(`${data.cuts.length} cortes detectados com sucesso.`);
 
         if (autoPostSettings?.autoEnqueueOnGenerate && onEnqueueCuts) {
           onEnqueueCuts(data.cuts);
           setQueueNotice({
             count: data.cuts.length,
-            message: `🚀 ${data.cuts.length} cortes foram adicionados à Fila de Postagem Automática!`,
+            message: `${data.cuts.length} cortes adicionados à fila de publicação.`,
           });
-          confetti({ particleCount: 50, spread: 65, origin: { y: 0.6 } });
         }
       } else {
         setStatusMessage(`Erro na análise: ${data?.error || res.error || 'A IA não retornou cortes válidos.'}`);
       }
     } catch (err: any) {
-      console.error(err);
       setStatusMessage(`Erro durante a análise: ${err.message}`);
     } finally {
       setIsAnalyzing(false);
@@ -256,7 +260,6 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
   const filteredCuts = useMemo(() => {
     let list = [...viralCuts];
 
-    // Search query
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       list = list.filter(
@@ -268,12 +271,10 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
       );
     }
 
-    // Category filter
     if (selectedCategory !== 'Todos') {
       list = list.filter((c) => c.category?.toLowerCase() === selectedCategory.toLowerCase());
     }
 
-    // Status filter
     if (selectedStatusFilter === 'selected') {
       list = list.filter((c) => selectedIds.has(c.id));
     } else if (selectedStatusFilter === 'rendered') {
@@ -284,26 +285,29 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
       list = list.filter((c) => c.renderStatus === 'failed');
     }
 
-    // Sort
     list.sort((a, b) => {
       if (sortBy === 'score') return b.viralityScore - a.viralityScore;
-      if (sortBy === 'time') return a.startSeconds - b.startSeconds;
       if (sortBy === 'duration') return a.durationSeconds - b.durationSeconds;
-      return 0;
+      return a.startSeconds - b.startSeconds;
     });
 
     return list;
   }, [viralCuts, searchQuery, selectedCategory, selectedStatusFilter, sortBy, selectedIds]);
 
-  // Multi-Selection Handlers
   const handleToggleSelect = (cutId: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(cutId)) {
-        next.delete(cutId);
-      } else {
-        next.add(cutId);
-      }
+      if (next.has(cutId)) next.delete(cutId);
+      else next.add(cutId);
+      return next;
+    });
+  };
+
+  const handleToggleDetails = (cutId: string) => {
+    setExpandedCutIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(cutId)) next.delete(cutId);
+      else next.add(cutId);
       return next;
     });
   };
@@ -316,19 +320,7 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
     }
   };
 
-  const handleSelectVisible = () => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      filteredCuts.forEach((c) => next.add(c.id));
-      return next;
-    });
-  };
-
-  const handleDeselectAll = () => {
-    setSelectedIds(new Set());
-  };
-
-  // Render Single Cut Directly
+  // Render Single Cut Directly (using functional state updater to prevent parallel race conditions)
   const handleRenderSingleCut = async (cut: ViralCut) => {
     setRenderingCutIds((prev) => new Set(prev).add(cut.id));
     try {
@@ -357,9 +349,8 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
       }
 
       const data = await res.json();
-      // Update cut state
-      setViralCuts(
-        viralCuts.map((c) =>
+      setViralCuts((prev) =>
+        prev.map((c) =>
           c.id === cut.id
             ? {
                 ...c,
@@ -373,17 +364,17 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
             : c
         )
       );
-
-      confetti({ particleCount: 35, spread: 60 });
+      setStatusMessage(`Corte "${cut.title.slice(0, 40)}" renderizado.`);
     } catch (err: any) {
-      setStatusMessage(`❌ Falha ao renderizar corte: ${err?.message || 'Erro desconhecido'}`);
-      setViralCuts(
-        viralCuts.map((c) =>
+      const errMsg = err?.message || 'Erro desconhecido';
+      setStatusMessage(`Falha ao renderizar corte: ${errMsg}`);
+      setViralCuts((prev) =>
+        prev.map((c) =>
           c.id === cut.id
             ? {
                 ...c,
                 renderStatus: 'failed',
-                renderError: err?.message || 'Erro desconhecido',
+                renderError: errMsg,
               }
             : c
         )
@@ -399,9 +390,9 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
 
   // Render Selected Cuts in Batch
   const handleRenderSelected = async () => {
-    const targets = viralCuts.filter((c) => selectedIds.has(c.id));
+    const targets = selectedIds.size > 0 ? viralCuts.filter((c) => selectedIds.has(c.id)) : viralCuts;
     if (targets.length === 0) {
-      setStatusMessage('⚠️ Selecione ao menos um corte para renderizar.');
+      setStatusMessage('Selecione ao menos um corte para renderizar.');
       return;
     }
 
@@ -422,7 +413,7 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
           type: 'render',
           status: 'rendering',
           progress: 5,
-          currentStep: `Renderizando ${targets.length} cortes selecionados...`,
+          currentStep: `Renderizando ${targets.length} cortes...`,
           totalItems: targets.length,
           completedItems: 0,
           failedItems: 0,
@@ -436,17 +427,21 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
         );
       }
     } catch (err: any) {
-      setStatusMessage(`❌ Erro: ${err?.message || 'Falha ao iniciar renderização em lote.'}`);
+      setStatusMessage(`Erro: ${err?.message || 'Falha ao iniciar renderização em lote.'}`);
     }
   };
 
-  // Polling Batch Job Status
+  // Polling Batch Job Status (only keyed by id + status so interval does not tear down every 2s)
+  const batchJobId = activeBatchJob?.id;
+  const batchJobStatus = activeBatchJob?.status;
+
   useEffect(() => {
     if (
-      !activeBatchJob ||
-      activeBatchJob.status === 'completed' ||
-      activeBatchJob.status === 'failed' ||
-      activeBatchJob.status === 'cancelled'
+      !batchJobId ||
+      !batchJobStatus ||
+      batchJobStatus === 'completed' ||
+      batchJobStatus === 'failed' ||
+      batchJobStatus === 'cancelled'
     ) {
       return;
     }
@@ -455,17 +450,16 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
     const interval = setInterval(async () => {
       if (stopped) return;
       try {
-        const res = await authFetch(`/api/batch/${activeBatchJob.id}`);
+        const res = await authFetch(`/api/batch/${batchJobId}`);
         if (res.ok) {
           const updated: BatchRenderJob = await res.json();
           setActiveBatchJob(updated);
 
-          // If completed, update per-cut statuses accurately
           if (updated.status === 'completed') {
             stopped = true;
             clearInterval(interval);
-            setViralCuts(
-              viralCuts.map((c) => {
+            setViralCuts((prev) =>
+              prev.map((c) => {
                 if (!updated.itemIds.includes(c.id)) return c;
                 const info = updated.clipData?.[c.id];
                 if (info?.error) {
@@ -484,12 +478,12 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
                 };
               })
             );
-            confetti({ particleCount: 70, spread: 75 });
+            confetti({ particleCount: 40, spread: 55, origin: { y: 0.65 } });
           } else if (updated.status === 'failed' || updated.status === 'cancelled') {
             stopped = true;
             clearInterval(interval);
             if (updated.error) {
-              setStatusMessage(`❌ ${updated.error}`);
+              setStatusMessage(`Erro: ${updated.error}`);
             }
           }
         } else if (res.status === 404 || res.status === 401 || res.status === 403) {
@@ -498,7 +492,7 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
           const errData = await res.json().catch(() => ({}));
           const errMsg = formatBackendErrorMessage(errData.code, errData.error, errData.correlationId);
           setActiveBatchJob((prev) => (prev ? { ...prev, status: 'failed', error: errMsg } : null));
-          setStatusMessage(`❌ ${errMsg}`);
+          setStatusMessage(`Erro: ${errMsg}`);
         }
       } catch {}
     }, 2000);
@@ -507,21 +501,23 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
       stopped = true;
       clearInterval(interval);
     };
-  }, [activeBatchJob, viralCuts]);
+  }, [batchJobId, batchJobStatus]);
 
-  // Bulk ZIP Download Handler (Downloads selected cuts or entire sequence)
-  const handleBulkZipDownload = async (onlySelected: boolean = true) => {
-    const targets = onlySelected
-      ? viralCuts.filter((c) => selectedIds.has(c.id))
-      : viralCuts;
-
+  // Smart ZIP Download: downloads selected cuts if any are checked, otherwise all
+  const handleSmartZipDownload = async () => {
+    const targets = selectedIds.size > 0 ? viralCuts.filter((c) => selectedIds.has(c.id)) : viralCuts;
     if (targets.length === 0) {
-      setStatusMessage('⚠️ Nenhum corte selecionado para baixar em ZIP.');
+      setStatusMessage('Nenhum corte disponível para baixar.');
       return;
     }
 
+    if (zipPollIntervalRef.current) {
+      clearInterval(zipPollIntervalRef.current);
+      zipPollIntervalRef.current = null;
+    }
+
     setIsPackagingZip(true);
-    setStatusMessage(`Iniciando empacotamento em ZIP de ${targets.length} cortes com SRT e metadados...`);
+    setStatusMessage(`Preparando arquivo ZIP com ${targets.length} corte(s)...`);
 
     try {
       const res = await authFetch('/api/clips/bulk-download', {
@@ -535,50 +531,58 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
 
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.jobId) {
-        // Poll for zip completion
         const zipJobId = data.jobId;
-        const checkInterval = setInterval(async () => {
+        zipPollIntervalRef.current = setInterval(async () => {
           try {
             const jobRes = await authFetch(`/api/batch/${zipJobId}`);
             if (jobRes.ok) {
               const jobData = await jobRes.json();
               if (jobData.status === 'completed') {
-                clearInterval(checkInterval);
+                if (zipPollIntervalRef.current) {
+                  clearInterval(zipPollIntervalRef.current);
+                  zipPollIntervalRef.current = null;
+                }
                 setIsPackagingZip(false);
-                setStatusMessage('✅ Pacote ZIP pronto! O download iniciará automaticamente.');
-
-                // Trigger download
+                setStatusMessage('Pacote ZIP pronto. O download foi iniciado.');
                 window.location.href = `/api/batch/${zipJobId}/download`;
-                confetti({ particleCount: 65, spread: 70 });
               } else if (jobData.status === 'failed' || jobData.status === 'cancelled') {
-                clearInterval(checkInterval);
+                if (zipPollIntervalRef.current) {
+                  clearInterval(zipPollIntervalRef.current);
+                  zipPollIntervalRef.current = null;
+                }
                 setIsPackagingZip(false);
                 setStatusMessage(
-                  `❌ Erro ao gerar ZIP: ${formatBackendErrorMessage(jobData.code, jobData.error, jobData.correlationId)}`
+                  `Erro ao gerar ZIP: ${formatBackendErrorMessage(jobData.code, jobData.error, jobData.correlationId)}`
                 );
               }
             } else {
-              clearInterval(checkInterval);
+              if (zipPollIntervalRef.current) {
+                clearInterval(zipPollIntervalRef.current);
+                zipPollIntervalRef.current = null;
+              }
               setIsPackagingZip(false);
               const errData = await jobRes.json().catch(() => ({}));
               setStatusMessage(
-                `❌ Erro ao gerar ZIP: ${formatBackendErrorMessage(errData.code, errData.error, errData.correlationId)}`
+                `Erro ao gerar ZIP: ${formatBackendErrorMessage(errData.code, errData.error, errData.correlationId)}`
               );
             }
           } catch (pollErr: any) {
-            clearInterval(checkInterval);
+            if (zipPollIntervalRef.current) {
+              clearInterval(zipPollIntervalRef.current);
+              zipPollIntervalRef.current = null;
+            }
             setIsPackagingZip(false);
-            setStatusMessage(`❌ Erro ao verificar status do ZIP: ${pollErr?.message || 'Erro de rede'}`);
+            setStatusMessage(`Erro ao verificar ZIP: ${pollErr?.message || 'Erro de rede'}`);
           }
         }, 1500);
       } else {
         throw new Error(
-          formatBackendErrorMessage(data.code, data.error || 'Falha ao iniciar criação do arquivo ZIP.', data.correlationId)
+          formatBackendErrorMessage(data.code, data.error || 'Falha ao iniciar criação do ZIP.', data.correlationId)
         );
       }
     } catch (err: any) {
       setIsPackagingZip(false);
-      setStatusMessage(`❌ Erro ao gerar ZIP: ${err?.message || 'Falha ao criar ZIP.'}`);
+      setStatusMessage(`Erro ao gerar ZIP: ${err?.message || 'Falha ao criar ZIP.'}`);
     }
   };
 
@@ -589,114 +593,123 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
     setTimeout(() => setCopiedCutId(null), 2500);
   };
 
+  const zipTargetCount = selectedIds.size > 0 ? selectedIds.size : viralCuts.length;
+
   return (
     <div className="space-y-6 animate-fadeIn">
-      {/* Top Config Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Input & AI Configuration (5 cols) */}
-        <div className="lg:col-span-5 space-y-5">
-          <div className="bg-[#141520] border border-zinc-800 rounded-3xl p-6 shadow-xl space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-pink-500/10 border border-pink-500/20 text-pink-400">
-                  <Zap className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">Importar & Analisar</h3>
-                  <p className="text-xs text-zinc-400">Selecione podcast do YouTube ou upload local</p>
-                </div>
-              </div>
-
-              {isAnalyzing && (
-                <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-pink-500/20 text-pink-300 border border-pink-500/30 animate-pulse">
-                  <Sparkles className="w-3 h-3 text-pink-400" />
-                  IA Analisando
-                </span>
-              )}
-            </div>
-
-            {/* Quick Presets */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-zinc-400">Presets de Demonstração Rápida:</label>
-              <div className="flex flex-wrap gap-1.5">
-                {PRESET_VIDEOS.map((preset, i) => (
-                  <button
-                    key={i}
-                    onClick={() => {
-                      setVideoUrl(preset.url);
-                      setUserPrompt(preset.prompt);
-                      handleFetchVideoInfo(preset.url);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-700/60 text-[11px] font-medium text-zinc-300 hover:text-white transition"
-                  >
-                    ⚡ {preset.name}
-                  </button>
-                ))}
-              </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Video Input & Analysis Config (4 cols) */}
+        <div className="lg:col-span-4 space-y-4">
+          <div className="bg-[#13141f] border border-zinc-800/90 rounded-2xl p-5 space-y-5">
+            <div>
+              <h2 className="text-base font-bold text-white">Analisar Vídeo</h2>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Cole o link do YouTube para a IA localizar os melhores trechos.
+              </p>
             </div>
 
             {/* URL Input */}
             <div className="space-y-2">
-              <label className="text-xs font-semibold text-zinc-300 flex items-center justify-between">
-                <span>URL do Vídeo ou Podcast</span>
-                <span className="text-[10px] text-zinc-500">YouTube Podcasts & Long-form</span>
+              <label htmlFor="video-url-input" className="text-xs font-medium text-zinc-300 block">
+                Link do YouTube
               </label>
               <div className="flex gap-2">
                 <input
+                  id="video-url-input"
                   type="text"
                   value={videoUrl}
                   onChange={(e) => setVideoUrl(e.target.value)}
-                  onBlur={() => handleFetchVideoInfo()}
+                  onBlur={() => {
+                    if (videoUrl.trim() && videoInfo?.videoUrl !== videoUrl.trim()) {
+                      handleFetchVideoInfo();
+                    }
+                  }}
                   placeholder="https://www.youtube.com/watch?v=..."
-                  className="flex-1 px-3.5 py-2.5 bg-[#0f1017] border border-zinc-800 rounded-xl text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500 transition"
+                  className="flex-1 min-w-0 px-3 py-2 bg-[#0b0c12] border border-zinc-800 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-violet-500 transition"
                 />
                 <button
+                  type="button"
                   onClick={() => handleFetchVideoInfo()}
-                  disabled={isLoadingInfo || !videoUrl}
-                  className="px-3.5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition disabled:opacity-50"
+                  disabled={isLoadingInfo || !videoUrl.trim()}
+                  className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition disabled:opacity-50 cursor-pointer shrink-0"
                 >
                   {isLoadingInfo ? '...' : 'Carregar'}
                 </button>
               </div>
+
+              {/* Subtle example chips ONLY when URL is empty */}
+              {!videoUrl.trim() && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] text-zinc-500">Exemplos:</span>
+                  {PRESET_VIDEOS.map((preset, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => {
+                        setVideoUrl(preset.url);
+                        setUserPrompt(preset.prompt);
+                        handleFetchVideoInfo(preset.url);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                    >
+                      {preset.name}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {/* Video Metadata Card */}
+            {/* Video Metadata Preview */}
             {videoInfo && (
-              <div className="flex gap-3 p-3 bg-[#191b28] border border-zinc-700/60 rounded-2xl">
+              <div className="flex gap-3 p-2.5 bg-[#0b0c12] border border-zinc-800 rounded-xl">
                 <img
                   src={videoInfo.thumbnail}
                   alt={videoInfo.title}
-                  className="w-24 h-16 object-cover rounded-xl border border-zinc-800"
+                  className="w-20 h-14 object-cover rounded-lg border border-zinc-800 shrink-0"
                   onError={(e) => {
-                    (e.target as HTMLImageElement).src = `https://img.youtube.com/vi/${videoInfo.videoId}/0.jpg`;
+                    const img = e.currentTarget;
+                    if (!img.dataset.triedFallback) {
+                      img.dataset.triedFallback = 'true';
+                      img.src = `https://img.youtube.com/vi/${videoInfo.videoId}/0.jpg`;
+                    }
                   }}
                 />
                 <div className="flex-1 min-w-0">
-                  <span className="text-[10px] font-bold text-pink-400 uppercase tracking-wide">
-                    {videoInfo.author}
-                  </span>
-                  <h4 className="text-xs font-bold text-white line-clamp-2 leading-snug">
+                  <p className="text-[11px] font-medium text-violet-400 truncate">{videoInfo.author}</p>
+                  <h4 className="text-xs font-semibold text-white line-clamp-2 leading-snug mt-0.5">
                     {videoInfo.title}
                   </h4>
                 </div>
               </div>
             )}
 
-            {/* Cuts Quantity Configuration (NO 12 LIMIT: ANY QUANTITY FROM 1 TO 50+) */}
-            <div className="space-y-2.5 p-3.5 bg-[#171825] border border-zinc-800 rounded-2xl">
+            {/* Compact Segmented Selector for Cut Quantity (max 30) */}
+            <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Scissors className="w-3.5 h-3.5 text-pink-400" />
-                  <span>Quantidade de Cortes Desejada</span>
-                </label>
-                <span className="text-[11px] text-pink-400 font-extrabold bg-pink-500/10 px-2.5 py-0.5 rounded-full border border-pink-500/30">
-                  {cutsCount} {cutsCount === 1 ? 'Corte' : 'Cortes'}
-                </span>
+                <label className="text-xs font-medium text-zinc-300">Quantidade de cortes</label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    aria-label="Quantidade exata de cortes"
+                    value={customCutsInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCustomCutsInput(val);
+                      const n = parseInt(val, 10);
+                      if (!isNaN(n) && n >= 1) {
+                        setCutsCount(Math.min(30, n));
+                      }
+                    }}
+                    className="w-14 px-2 py-0.5 bg-[#0b0c12] border border-zinc-800 rounded-lg text-white font-semibold text-center text-xs tabular-nums"
+                  />
+                  <span className="text-[11px] text-zinc-500">máx. 30</span>
+                </div>
               </div>
 
-              {/* Presets Grid */}
-              <div className="grid grid-cols-6 gap-1.5">
-                {[1, 5, 12, 20, 30, 50].map((num) => (
+              <div className="grid grid-cols-5 gap-1 p-1 bg-[#0b0c12] border border-zinc-800 rounded-xl">
+                {CUT_PRESETS.map((num) => (
                   <button
                     key={num}
                     type="button"
@@ -704,70 +717,31 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
                       setCutsCount(num);
                       setCustomCutsInput(String(num));
                     }}
-                    className={`py-2 px-1 text-center rounded-xl text-xs font-bold transition-all ${
+                    className={`py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer tabular-nums ${
                       cutsCount === num
-                        ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-md border border-pink-400/50 scale-[1.02]'
-                        : 'bg-[#0f1017] hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800'
+                        ? 'bg-violet-600 text-white'
+                        : 'text-zinc-400 hover:text-white hover:bg-zinc-800/70'
                     }`}
                   >
                     {num}
                   </button>
                 ))}
               </div>
-
-              {/* Custom Number Input */}
-              <div className="flex items-center gap-2 pt-1 text-xs text-zinc-300">
-                <label className="shrink-0 text-[11px] text-zinc-400">Ou digite o número exato:</label>
-                <input
-                  type="number"
-                  min="1"
-                  max="100"
-                  value={customCutsInput}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setCustomCutsInput(val);
-                    const n = parseInt(val, 10);
-                    if (!isNaN(n) && n >= 1) {
-                      setCutsCount(n);
-                    }
-                  }}
-                  className="w-20 px-2.5 py-1 bg-[#0f1017] border border-zinc-700 rounded-lg text-white font-bold text-center text-xs focus:outline-none focus:border-pink-500"
-                />
-                <span className="text-[10px] text-zinc-500">(Sem limite fixo)</span>
-              </div>
-
-              <p className="text-[10px] text-zinc-400 leading-tight">
-                A IA distribui os cortes por <strong>toda a extensão do vídeo</strong> (início, terço médio, clímax e conclusão).
-              </p>
             </div>
 
-            {/* Intent Selector */}
-            <div className="space-y-2 p-3 bg-[#171825] border border-cyan-500/20 rounded-2xl">
-              <label className="text-xs font-bold text-white flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <Brain className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Intenção Editorial da Seleção</span>
-                </span>
-                <span className="text-[10px] font-bold text-cyan-300">Critério IA</span>
-              </label>
-
+            {/* Compact Intent Pills */}
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-zinc-300 block">Estilo editorial</label>
               <div className="grid grid-cols-3 gap-1.5">
-                {[
-                  { id: 'viral_hook' as const, label: '⚡ Gancho' },
-                  { id: 'storytelling' as const, label: '📖 História' },
-                  { id: 'controversy' as const, label: '🔥 Debate' },
-                  { id: 'comedy' as const, label: '😂 Humor' },
-                  { id: 'educational' as const, label: '🎓 Educativo' },
-                  { id: 'motivational' as const, label: '🚀 Foco' },
-                ].map((item) => (
+                {INTENTS.map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => setCutIntent(item.id)}
-                    className={`py-1.5 px-2 text-center rounded-lg text-[11px] font-bold transition border ${
+                    className={`py-1.5 px-2 rounded-lg text-xs font-medium transition border cursor-pointer ${
                       cutIntent === item.id
-                        ? 'bg-cyan-950/60 border-cyan-400 text-cyan-200 shadow-sm'
-                        : 'bg-[#0f1017] hover:bg-zinc-800 border-zinc-800 text-zinc-400'
+                        ? 'bg-violet-600/20 border-violet-500/60 text-violet-200'
+                        : 'bg-[#0b0c12] hover:bg-zinc-800/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
                     {item.label}
@@ -776,134 +750,172 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
               </div>
             </div>
 
-            {/* Primary Action Button */}
+            {/* Primary Violet CTA */}
             <button
+              type="button"
               onClick={handleRunAnalysis}
-              disabled={isAnalyzing || !videoUrl}
-              className="w-full py-4 rounded-2xl bg-gradient-to-r from-[#7000ff] via-[#b000ff] to-[#ff0055] text-white font-extrabold text-sm shadow-xl shadow-purple-900/40 hover:shadow-pink-900/50 hover:scale-[1.01] active:scale-[0.99] transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+              disabled={isAnalyzing || !videoUrl.trim()}
+              className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-sm transition disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Sparkles className={`w-5 h-5 text-yellow-300 ${isAnalyzing ? 'animate-spin' : ''}`} />
-              <span>{isAnalyzing ? `Analisando e distribuindo ${cutsCount} cortes...` : `🔥 Detectar ${cutsCount} Cortes em Todo o Vídeo`}</span>
+              {isAnalyzing ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Detectando cortes...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>Detectar Cortes</span>
+                </>
+              )}
             </button>
 
-            {/* Status Output */}
-            {statusMessage && (
-              <div className="p-3 bg-zinc-900/80 border border-zinc-800 rounded-xl text-xs text-zinc-300 flex items-center gap-2">
-                <div className="w-2 h-2 rounded-full bg-pink-500 animate-ping" />
-                <span className="truncate">{statusMessage}</span>
+            {/* Status & Notices */}
+            {(statusMessage || transcriptNotice || isLoadingTranscript) && (
+              <div className="space-y-2 text-xs">
+                {statusMessage && (
+                  <div className="p-2.5 bg-[#0b0c12] border border-zinc-800 rounded-xl text-zinc-300">
+                    {statusMessage}
+                  </div>
+                )}
+                {isLoadingTranscript && (
+                  <p className="text-[11px] text-zinc-400">Buscando legendas do vídeo...</p>
+                )}
+                {transcriptNotice && !isLoadingTranscript && (
+                  <p className="text-[11px] text-zinc-500">{transcriptNotice}</p>
+                )}
+              </div>
+            )}
+
+            {queueNotice && (
+              <div className="p-3 bg-emerald-950/30 border border-emerald-500/30 rounded-xl flex items-center justify-between gap-2 text-xs text-emerald-200">
+                <span>{queueNotice.message}</span>
+                {onNavigateToPublish && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToPublish}
+                    className="text-emerald-300 hover:text-white underline font-medium shrink-0 cursor-pointer"
+                  >
+                    Ver fila
+                  </button>
+                )}
               </div>
             )}
           </div>
         </div>
 
-        {/* Right Column: Cuts Grid, Multi-Select Toolbar & Studio Controls (7 cols) */}
-        <div className="lg:col-span-7 space-y-4">
-          {/* Studio Master Toolbar with Checkbox & Bulk Actions */}
-          <div className="p-4 bg-[#141520] border border-zinc-800 rounded-3xl shadow-lg space-y-3">
+        {/* Right Column: Cuts List & Smart Batch Toolbar (8 cols) */}
+        <div className="lg:col-span-8 space-y-4">
+          {/* Toolbar */}
+          <div className="p-4 bg-[#13141f] border border-zinc-800/90 rounded-2xl space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              {/* Left Zone: Selection Controls */}
-              <div className="flex items-center gap-3 flex-wrap">
+              <div className="flex items-center gap-2.5">
                 <button
+                  type="button"
                   onClick={handleSelectAll}
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 transition"
-                  title="Alternar seleção de todos os cortes"
+                  disabled={viralCuts.length === 0}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition disabled:opacity-40 cursor-pointer"
                 >
                   {selectedIds.size === viralCuts.length && viralCuts.length > 0 ? (
-                    <CheckSquare className="w-4 h-4 text-pink-400" />
+                    <CheckSquare className="w-4 h-4 text-violet-400" />
                   ) : (
-                    <Square className="w-4 h-4 text-zinc-400" />
+                    <Square className="w-4 h-4 text-zinc-500" />
                   )}
-                  <span>Selecionar Todos ({viralCuts.length})</span>
+                  <span>{selectedIds.size === viralCuts.length && viralCuts.length > 0 ? 'Desmarcar' : 'Selecionar todos'}</span>
                 </button>
 
-                {selectedIds.size > 0 && (
-                  <button
-                    onClick={handleDeselectAll}
-                    className="text-xs text-zinc-400 hover:text-white transition"
-                  >
-                    Desmarcar Todos
-                  </button>
-                )}
-
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-pink-500/15 border border-pink-500/30 text-pink-300">
-                  {selectedIds.size} de {viralCuts.length} Selecionados
+                <span className="text-xs text-zinc-400 tabular-nums">
+                  {selectedIds.size > 0
+                    ? `${selectedIds.size} de ${viralCuts.length} selecionados`
+                    : `${viralCuts.length} ${viralCuts.length === 1 ? 'corte' : 'cortes'}`}
                 </span>
               </div>
 
-              {/* Right Zone: Batch Action Buttons */}
               <div className="flex items-center gap-2 flex-wrap">
                 <button
-                  onClick={() => handleBulkZipDownload(true)}
-                  disabled={selectedIds.size === 0 || isPackagingZip}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold transition shadow-md disabled:opacity-40"
-                  title="Baixa apenas os cortes selecionados em um arquivo ZIP com SRT e CSV"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Baixar Selecionados (.ZIP)</span>
-                </button>
-
-                <button
+                  type="button"
                   onClick={handleRenderSelected}
-                  disabled={selectedIds.size === 0}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold transition shadow-md disabled:opacity-40"
-                  title="Renderiza em alta resolução todos os cortes marcados"
+                  disabled={viralCuts.length === 0}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 text-zinc-100 text-xs font-medium transition disabled:opacity-40 cursor-pointer"
                 >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>Renderizar Selecionados</span>
+                  <Play className="w-3.5 h-3.5 text-violet-400" />
+                  <span>Renderizar {selectedIds.size > 0 ? `(${selectedIds.size})` : 'Todos'}</span>
                 </button>
 
                 <button
-                  onClick={() => handleBulkZipDownload(false)}
+                  type="button"
+                  onClick={handleSmartZipDownload}
                   disabled={viralCuts.length === 0 || isPackagingZip}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold transition disabled:opacity-40"
-                  title="Baixa a sequência inteira de cortes de uma vez"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-40 cursor-pointer"
                 >
-                  <Package className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Baixar Tudo (.ZIP)</span>
+                  {isPackagingZip ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isPackagingZip
+                      ? 'Gerando ZIP...'
+                      : `Baixar ZIP (${zipTargetCount})`}
+                  </span>
                 </button>
               </div>
             </div>
 
-            {/* Filter and Search Bar */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2 border-t border-zinc-800/80">
+            {/* Filter & Sort Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-3 border-t border-zinc-800/80">
               <div className="sm:col-span-5 relative">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Buscar por fala, tema ou gancho..."
-                  className="w-full pl-8 pr-3 py-1.5 bg-[#0f1017] border border-zinc-800 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500"
+                  placeholder="Filtrar cortes..."
+                  aria-label="Filtrar cortes"
+                  className="w-full pl-8 pr-3 py-1.5 bg-[#0b0c12] border border-zinc-800 rounded-lg text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-violet-500"
                 />
               </div>
 
-              {/* Category Dropdown */}
-              <div className="sm:col-span-4">
+              <div className="sm:col-span-3">
                 <select
                   value={selectedCategory}
                   onChange={(e) => setSelectedCategory(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-[#0f1017] border border-zinc-800 rounded-xl text-xs text-zinc-300 focus:outline-none focus:border-purple-500"
+                  aria-label="Filtrar por categoria"
+                  className="w-full px-2.5 py-1.5 bg-[#0b0c12] border border-zinc-800 rounded-lg text-xs text-zinc-300"
                 >
                   {CATEGORIES.map((cat) => (
                     <option key={cat} value={cat}>
-                      Categoria: {cat}
+                      {cat === 'Todos' ? 'Todas categorias' : cat}
                     </option>
                   ))}
                 </select>
               </div>
 
-              {/* Status Filter */}
-              <div className="sm:col-span-3">
+              <div className="sm:col-span-2">
                 <select
                   value={selectedStatusFilter}
                   onChange={(e) => setSelectedStatusFilter(e.target.value as any)}
-                  className="w-full px-2.5 py-1.5 bg-[#0f1017] border border-zinc-800 rounded-xl text-xs text-zinc-300 focus:outline-none focus:border-purple-500"
+                  aria-label="Filtrar por status"
+                  className="w-full px-2.5 py-1.5 bg-[#0b0c12] border border-zinc-800 rounded-lg text-xs text-zinc-300"
                 >
                   <option value="all">Status: Todos</option>
-                  <option value="selected">Marcados ({selectedIds.size})</option>
+                  <option value="selected">Marcados</option>
                   <option value="rendered">Prontos</option>
                   <option value="pending">Pendentes</option>
-                  <option value="failed">Com Erro</option>
+                  <option value="failed">Com erro</option>
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as any)}
+                  aria-label="Ordenar cortes"
+                  className="w-full px-2.5 py-1.5 bg-[#0b0c12] border border-zinc-800 rounded-lg text-xs text-zinc-300"
+                >
+                  <option value="time">Ordem do vídeo</option>
+                  <option value="score">Maior nota</option>
+                  <option value="duration">Duração</option>
                 </select>
               </div>
             </div>
@@ -911,17 +923,23 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
 
           {/* Active Batch Progress Banner */}
           {activeBatchJob && (
-            <div className="p-4 bg-purple-950/40 border border-purple-500/40 rounded-2xl shadow-lg space-y-2.5 animate-fadeIn">
-              <div className="flex items-center justify-between text-xs text-purple-200">
-                <div className="flex items-center gap-2">
-                  <RefreshCw className={`w-4 h-4 text-purple-400 ${activeBatchJob.status === 'rendering' ? 'animate-spin' : ''}`} />
-                  <span className="font-bold">{activeBatchJob.currentStep}</span>
+            <div className="p-4 bg-[#13141f] border border-violet-500/40 rounded-2xl space-y-2.5 animate-fadeIn">
+              <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2 text-zinc-200">
+                  <RefreshCw
+                    className={`w-4 h-4 text-violet-400 ${
+                      activeBatchJob.status === 'rendering' || activeBatchJob.status === 'queued' ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span className="font-medium">{activeBatchJob.currentStep || 'Processando lote...'}</span>
                 </div>
-                <span className="font-mono font-bold text-pink-300">{activeBatchJob.progress}%</span>
+                <span className="font-mono font-semibold text-violet-300 tabular-nums">
+                  {activeBatchJob.progress}%
+                </span>
               </div>
-              <div className="w-full h-2 bg-zinc-900 rounded-full overflow-hidden">
+              <div className="w-full h-1.5 bg-zinc-900 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all duration-300"
+                  className="h-full bg-violet-500 transition-all duration-300"
                   style={{ width: `${activeBatchJob.progress}%` }}
                 />
               </div>
@@ -929,28 +947,26 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
                 <div className="flex justify-end pt-1">
                   <a
                     href={activeBatchJob.zipDownloadUrl}
-                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs shadow-md flex items-center gap-1.5"
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Baixar Arquivo ZIP Pronto
+                    <span>Baixar ZIP</span>
                   </a>
                 </div>
               )}
             </div>
           )}
 
-          {/* Cuts Empty State */}
+          {/* Empty State */}
           {viralCuts.length === 0 && !isAnalyzing && (
-            <div className="bg-[#141520]/60 border border-dashed border-zinc-800 rounded-3xl p-12 text-center space-y-4">
-              <div className="w-16 h-16 rounded-2xl bg-zinc-800/60 border border-zinc-700/60 flex items-center justify-center mx-auto text-zinc-400">
-                <Scissors className="w-8 h-8 text-pink-400" />
+            <div className="bg-[#13141f]/60 border border-dashed border-zinc-800 rounded-2xl p-10 text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center mx-auto text-zinc-400">
+                <Scissors className="w-6 h-6 text-violet-400" />
               </div>
-              <div className="max-w-md mx-auto">
-                <h4 className="text-base font-bold text-white mb-1">
-                  Nenhum corte na fila de edição
-                </h4>
+              <div className="max-w-sm mx-auto space-y-1">
+                <h4 className="text-sm font-semibold text-white">Nenhum corte gerado ainda</h4>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Insira o link de um vídeo do YouTube ao lado e clique no botão <strong>"Detectar Cortes em Todo o Vídeo"</strong> para gerar os melhores momentos.
+                  Cole o link de um vídeo ao lado e clique em <strong className="text-zinc-200">Detectar Cortes</strong>.
                 </p>
               </div>
             </div>
@@ -958,189 +974,201 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
 
           {/* Loading Skeleton */}
           {isAnalyzing && (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {[1, 2, 3].map((n) => (
                 <div
                   key={n}
-                  className="bg-[#141520] border border-zinc-800 rounded-2xl p-6 space-y-3 animate-pulse"
+                  className="bg-[#13141f] border border-zinc-800 rounded-2xl p-5 space-y-3 animate-pulse"
                 >
                   <div className="flex justify-between items-center">
-                    <div className="h-5 w-48 bg-zinc-800 rounded-md" />
-                    <div className="h-6 w-24 bg-pink-900/40 rounded-full" />
+                    <div className="h-4 w-52 bg-zinc-800 rounded" />
+                    <div className="h-5 w-20 bg-zinc-800 rounded-full" />
                   </div>
-                  <div className="h-4 w-full bg-zinc-800/60 rounded" />
-                  <div className="h-4 w-3/4 bg-zinc-800/40 rounded" />
+                  <div className="h-3.5 w-full bg-zinc-800/70 rounded" />
+                  <div className="h-3.5 w-2/3 bg-zinc-800/50 rounded" />
                 </div>
               ))}
             </div>
           )}
 
-          {/* Cuts List Cards with Checkboxes & Render Action */}
-          <div className="space-y-4">
+          {/* Cuts Cards */}
+          <div className="space-y-3">
             {filteredCuts.map((cut, index) => {
               const isSelected = selectedIds.has(cut.id);
               const isRendering = renderingCutIds.has(cut.id);
               const isRendered = cut.renderStatus === 'completed';
+              const isFailed = cut.renderStatus === 'failed';
               const isCopied = copiedCutId === cut.id;
+              const isExpanded = expandedCutIds.has(cut.id);
 
               return (
                 <div
                   key={cut.id || index}
-                  className={`bg-[#141520] hover:bg-[#161826] border rounded-2xl p-5 sm:p-6 transition-all duration-300 shadow-lg space-y-4 group ${
-                    isSelected
-                      ? 'border-pink-500/70 ring-1 ring-pink-500/30'
-                      : 'border-zinc-800 hover:border-purple-500/40'
+                  className={`bg-[#13141f] border rounded-2xl p-4 sm:p-5 transition-colors space-y-3.5 ${
+                    isSelected ? 'border-violet-500/60' : 'border-zinc-800/90 hover:border-zinc-700'
                   }`}
                 >
-                  {/* Header: Checkbox + Title + Badges */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-zinc-800/80">
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      {/* Selection Checkbox */}
+                  {/* Card Header: Checkbox + Title + Timecode + Score */}
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5 flex-1 min-w-0">
                       <button
+                        type="button"
                         onClick={() => handleToggleSelect(cut.id)}
-                        className="p-1 text-zinc-400 hover:text-pink-400 transition shrink-0"
+                        aria-label={isSelected ? `Desmarcar ${cut.title}` : `Selecionar ${cut.title}`}
+                        className="mt-0.5 text-zinc-400 hover:text-violet-400 transition shrink-0 cursor-pointer"
                       >
                         {isSelected ? (
-                          <CheckSquare className="w-5 h-5 text-pink-500" />
+                          <CheckSquare className="w-4 h-4 text-violet-400" />
                         ) : (
-                          <Square className="w-5 h-5 text-zinc-500" />
+                          <Square className="w-4 h-4 text-zinc-600" />
                         )}
                       </button>
 
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="w-5 h-5 rounded-full bg-purple-600/30 text-purple-300 text-[10px] font-black flex items-center justify-center shrink-0">
-                            {index + 1}
+                        <h4 className="text-sm font-semibold text-white leading-snug">
+                          {cut.title}
+                        </h4>
+                        <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px] text-zinc-400">
+                          <span className="inline-flex items-center gap-1 font-mono text-zinc-300">
+                            <Clock className="w-3 h-3 text-zinc-500" />
+                            {cut.startTime} – {cut.endTime} ({cut.durationSeconds}s)
                           </span>
-                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
-                            {cut.category || 'Destaque'}
+                          <span className="inline-flex items-center gap-1 text-violet-300 font-semibold tabular-nums">
+                            <Flame className="w-3 h-3 text-violet-400" />
+                            {cut.viralityScore}%
                           </span>
-                          {isRendered ? (
-                            <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/40">
-                              ● Pronto
+                          {isRendered && (
+                            <span className="px-1.5 py-0.25 rounded bg-emerald-500/15 text-emerald-300 font-medium">
+                              Pronto
                             </span>
-                          ) : isRendering ? (
-                            <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-500/40 animate-pulse">
-                              ⏳ Renderizando...
+                          )}
+                          {isRendering && (
+                            <span className="px-1.5 py-0.25 rounded bg-violet-500/15 text-violet-300 font-medium">
+                              Renderizando...
                             </span>
-                          ) : (
-                            <span className="text-[10px] font-bold text-zinc-400">
-                              Pendente
+                          )}
+                          {isFailed && (
+                            <span className="px-1.5 py-0.25 rounded bg-red-500/15 text-red-300 font-medium">
+                              Erro
                             </span>
                           )}
                         </div>
-                        <h4 className="text-sm sm:text-base font-black text-white group-hover:text-pink-300 transition-colors truncate mt-1">
-                          {cut.title}
-                        </h4>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      {/* Timecode */}
-                      <div className="px-2.5 py-1 rounded-lg bg-zinc-800/80 border border-zinc-700/60 text-zinc-300 text-xs font-mono font-bold flex items-center gap-1.5">
-                        <Clock className="w-3.5 h-3.5 text-pink-400" />
-                        <span>{cut.startTime} → {cut.endTime} ({cut.durationSeconds}s)</span>
-                      </div>
-
-                      {/* Score Badge */}
-                      <div className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-pink-500/20 to-purple-500/20 border border-pink-500/40 text-pink-300 text-xs font-extrabold flex items-center gap-1">
-                        <Flame className="w-3.5 h-3.5 text-pink-400 fill-pink-400" />
-                        <span>{cut.viralityScore}%</span>
-                      </div>
-
-                      {onDeleteEditCut && (
-                        <button
-                          type="button"
-                          onClick={() => onDeleteEditCut(cut.id)}
-                          className="p-1.5 rounded-lg bg-zinc-900 hover:bg-red-950/60 border border-zinc-800 hover:border-red-500/40 text-zinc-500 hover:text-red-400 transition"
-                          title="Remover corte"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Hook & Payoff Details */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div className="p-3 bg-gradient-to-r from-amber-950/20 to-[#0d0e15] border border-amber-500/30 rounded-xl space-y-1">
-                      <span className="text-[10px] font-extrabold text-amber-300 uppercase tracking-wider block">
-                        ⚡ Gancho Inicial:
-                      </span>
-                      <p className="text-zinc-200 font-semibold line-clamp-2 italic">
-                        "{cut.hook}"
-                      </p>
-                    </div>
-
-                    <div className="p-3 bg-[#0d0e15] border border-zinc-800/80 rounded-xl space-y-1">
-                      <span className="text-[10px] font-bold text-purple-400 uppercase tracking-wider block">
-                        🎯 Conclusão / Payoff:
-                      </span>
-                      <p className="text-zinc-300 font-medium line-clamp-2">
-                        {cut.payoff}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Why it Virals */}
-                  <p className="text-xs text-zinc-300 leading-relaxed bg-zinc-900/40 p-3 rounded-xl border border-zinc-800/50">
-                    <strong className="text-pink-400">Análise de Retenção:</strong> {cut.viralityAnalysis}
-                  </p>
-
-                  {/* Action Buttons: Render, Preview, Download MP4, Studio */}
-                  <div className="flex items-center gap-2.5 pt-2 flex-wrap">
-                    {/* Render button if not yet rendered */}
-                    {!isRendered && (
+                    {onDeleteEditCut && (
                       <button
-                        onClick={() => handleRenderSingleCut(cut)}
-                        disabled={isRendering}
-                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition shadow-md disabled:opacity-50"
+                        type="button"
+                        onClick={() => onDeleteEditCut(cut.id)}
+                        aria-label="Remover corte"
+                        title="Remover corte"
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-950/30 transition self-end sm:self-start cursor-pointer"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isRendering ? 'animate-spin' : ''}`} />
-                        <span>{isRendering ? 'Renderizando...' : 'Renderizar Este Corte'}</span>
+                        <X className="w-4 h-4" />
                       </button>
                     )}
+                  </div>
 
-                    {/* Preview Player button */}
+                  {/* Hook (concise) */}
+                  <p className="text-xs text-zinc-300 bg-[#0b0c12] border border-zinc-800/80 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                    <span className="text-zinc-500 font-medium mr-1.5">Gancho:</span>
+                    {cut.hook}
+                  </p>
+
+                  {/* Error details if failed */}
+                  {isFailed && cut.renderError && (
+                    <div className="flex items-start gap-2 text-xs text-red-300 bg-red-950/30 border border-red-500/30 rounded-xl px-3 py-2">
+                      <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                      <span>{cut.renderError}</span>
+                    </div>
+                  )}
+
+                  {/* Collapsible Details (Payoff & Retention Analysis) */}
+                  {isExpanded && (
+                    <div className="space-y-2 pt-1 text-xs text-zinc-400 animate-fadeIn">
+                      {cut.payoff && (
+                        <div className="p-3 rounded-xl bg-[#0b0c12] border border-zinc-800/80">
+                          <span className="text-[11px] font-semibold text-zinc-300 block mb-0.5">
+                            Conclusão / Payoff
+                          </span>
+                          <p className="text-zinc-300 leading-relaxed">{cut.payoff}</p>
+                        </div>
+                      )}
+                      {cut.viralityAnalysis && (
+                        <div className="p-3 rounded-xl bg-[#0b0c12] border border-zinc-800/80">
+                          <span className="text-[11px] font-semibold text-zinc-300 block mb-0.5">
+                            Análise de retenção
+                          </span>
+                          <p className="text-zinc-400 leading-relaxed">{cut.viralityAnalysis}</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Focused Actions Bar */}
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-800/70">
                     <button
-                      onClick={() => setPreviewingCut(cut)}
-                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white text-xs font-bold transition border border-zinc-700"
-                    >
-                      <Play className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{isRendered ? 'Assistir Prévia (MP4)' : 'Prévia Rápida'}</span>
-                    </button>
-
-                    {/* Download MP4 button (Direct download) */}
-                    {isRendered && (
-                      <a
-                        href={cut.downloadUrl || `/api/clips/${cut.id}/download`}
-                        download
-                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-md"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Baixar MP4</span>
-                      </a>
-                    )}
-
-                    {/* Open in Editor Tab */}
-                    <button
+                      type="button"
                       onClick={() => onOpenCutInEditor(cut)}
-                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#7000ff] to-[#ff0055] hover:opacity-95 text-white text-xs font-bold transition"
+                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition cursor-pointer"
                     >
                       <Scissors className="w-3.5 h-3.5" />
                       <span>Editar</span>
                     </button>
 
                     <button
+                      type="button"
+                      onClick={() => setPreviewingCutId(cut.id)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 text-zinc-300" />
+                      <span>Prévia</span>
+                    </button>
+
+                    {isRendered ? (
+                      <a
+                        href={cut.downloadUrl || `/api/clips/${cut.id}/download`}
+                        download
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold transition"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Baixar MP4</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleRenderSingleCut(cut)}
+                        disabled={isRendering}
+                        aria-label="Renderizar este corte"
+                        title="Renderizar MP4"
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium transition disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isRendering ? 'animate-spin' : ''}`} />
+                        <span>{isRendering ? 'Renderizando...' : 'Renderizar'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
                       onClick={() => handleCopyCaption(cut)}
-                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition ml-auto ${
+                      aria-label="Copiar legenda"
+                      title={isCopied ? 'Legenda copiada' : 'Copiar legenda'}
+                      className={`p-1.5 rounded-xl border text-xs transition cursor-pointer ${
                         isCopied
-                          ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-300'
-                          : 'bg-zinc-800/80 border-zinc-700/60 text-zinc-300 hover:text-white'
+                          ? 'bg-emerald-950/50 border-emerald-500/50 text-emerald-300'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white hover:bg-zinc-800'
                       }`}
                     >
-                      {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{isCopied ? 'Copiada!' : 'Legenda'}</span>
+                      {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleDetails(cut.id)}
+                      className="ml-auto flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                    >
+                      <span>{isExpanded ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
+                      {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                 </div>
@@ -1150,29 +1178,31 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
         </div>
       </div>
 
-      {/* Real HTML5 Video Preview Modal (Zero Gray Screen Guarantee) */}
+      {/* Live Preview Modal */}
       {previewingCut && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
-          <div className="relative w-full max-w-lg bg-[#0e1017] border border-zinc-800 rounded-3xl p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-              <div className="min-w-0 pr-4">
-                <span className="text-[10px] font-bold text-pink-400 uppercase tracking-wider">
-                  Pré-visualização do Corte
-                </span>
-                <h3 className="text-sm sm:text-base font-extrabold text-white truncate">
-                  {previewingCut.title}
-                </h3>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Prévia: ${previewingCut.title}`}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
+        >
+          <div className="relative w-full max-w-md bg-[#13141f] border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-zinc-800">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-violet-400">Prévia do Corte</p>
+                <h3 className="text-sm font-semibold text-white truncate mt-0.5">{previewingCut.title}</h3>
               </div>
               <button
-                onClick={() => setPreviewingCut(null)}
-                className="p-2 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white transition"
+                type="button"
+                onClick={() => setPreviewingCutId(null)}
+                aria-label="Fechar prévia"
+                className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-white transition cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Video Player Box */}
-            <div className="relative aspect-[9/16] max-h-[500px] mx-auto rounded-2xl overflow-hidden bg-black border border-zinc-800 flex items-center justify-center">
+            <div className="relative aspect-[9/16] max-h-[460px] mx-auto rounded-xl overflow-hidden bg-black border border-zinc-800 flex items-center justify-center">
               {previewingCut.renderStatus === 'completed' || previewingCut.previewUrl ? (
                 <video
                   src={previewingCut.previewUrl || `/api/clips/${previewingCut.id}/preview`}
@@ -1184,29 +1214,31 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
                 />
               ) : (
                 <div className="p-6 text-center space-y-3">
-                  <div className="w-12 h-12 rounded-full bg-purple-900/30 border border-purple-500/40 text-purple-300 flex items-center justify-center mx-auto">
-                    <Scissors className="w-6 h-6" />
+                  <div className="w-11 h-11 rounded-2xl bg-violet-600/15 border border-violet-500/30 text-violet-300 flex items-center justify-center mx-auto">
+                    <Scissors className="w-5 h-5" />
                   </div>
-                  <h4 className="text-sm font-bold text-white">Este corte ainda não foi renderizado</h4>
-                  <p className="text-xs text-zinc-400 max-w-xs mx-auto">
-                    Clique em renderizar para gerar o arquivo MP4 vertical 9:16 de alta resolução sem tela cinza.
-                  </p>
+                  <div className="space-y-1">
+                    <h4 className="text-sm font-semibold text-white">Corte ainda não renderizado</h4>
+                    <p className="text-xs text-zinc-400 max-w-xs mx-auto">
+                      Renderize este corte para gerar o arquivo MP4 vertical 9:16.
+                    </p>
+                  </div>
                   <button
-                    onClick={async () => {
-                      await handleRenderSingleCut(previewingCut);
-                    }}
-                    className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shadow-md"
+                    type="button"
+                    disabled={renderingCutIds.has(previewingCut.id)}
+                    onClick={() => handleRenderSingleCut(previewingCut)}
+                    className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-semibold text-xs transition inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    Renderizar Agora
+                    {renderingCutIds.has(previewingCut.id) && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{renderingCutIds.has(previewingCut.id) ? 'Renderizando...' : 'Renderizar Agora'}</span>
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Modal Bottom Actions */}
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center justify-between pt-1">
               <span className="text-xs text-zinc-400 font-mono">
-                {previewingCut.startTime} → {previewingCut.endTime} ({previewingCut.durationSeconds}s)
+                {previewingCut.startTime} – {previewingCut.endTime} ({previewingCut.durationSeconds}s)
               </span>
 
               <div className="flex items-center gap-2">
@@ -1214,18 +1246,19 @@ export const AnalyzeTab: React.FC<AnalyzeTabProps> = ({
                   <a
                     href={previewingCut.downloadUrl || `/api/clips/${previewingCut.id}/download`}
                     download
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Baixar MP4
+                    <span>Baixar MP4</span>
                   </a>
                 )}
                 <button
+                  type="button"
                   onClick={() => {
                     onOpenCutInEditor(previewingCut);
-                    setPreviewingCut(null);
+                    setPreviewingCutId(null);
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 text-white text-xs font-bold transition"
+                  className="px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition cursor-pointer"
                 >
                   Abrir no Editor
                 </button>
