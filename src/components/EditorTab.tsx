@@ -1,8 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Scissors,
   Smartphone,
-  Play,
   RotateCcw,
   Sparkles,
   Download,
@@ -12,14 +11,16 @@ import {
   AlertTriangle,
   ArrowRight,
   Sliders,
-  Type,
   FileText,
   Bookmark,
-  ExternalLink,
   Zap,
   Trash2,
   Plus,
   X,
+  ChevronDown,
+  ChevronUp,
+  Crop,
+  Type,
 } from 'lucide-react';
 import { VideoInfo, ViralCut, VideoFormat, SavedCut, SubtitleTheme } from '../types';
 import { ShortsPhonePreview } from './ShortsPhonePreview';
@@ -41,6 +42,13 @@ interface EditorTabProps {
   onAddManualCut?: (cut?: Partial<ViralCut>) => void;
   onRestoreDefaultCuts?: () => void;
 }
+
+const POPULAR_FORMAT_IDS: VideoFormat[] = [
+  'split_screen',
+  'dynamic_reframe',
+  'speaker_center',
+  'vertical_blur',
+];
 
 function parseTimeToSeconds(timeStr: string): number {
   const clean = (timeStr || '').replace(/[\[\]\s]/g, '');
@@ -73,11 +81,16 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   onAddManualCut,
   onRestoreDefaultCuts,
 }) => {
+  const [editorSubTab, setEditorSubTab] = useState<'cut' | 'framing' | 'style'>('cut');
+  const [showAllFormats, setShowAllFormats] = useState<boolean>(false);
+  const [showFineTuneSliders, setShowFineTuneSliders] = useState<boolean>(false);
+  const [showFfmpegAccordion, setShowFfmpegAccordion] = useState<boolean>(false);
+
   const [startTime, setStartTime] = useState<string>('00:15');
   const [endTime, setEndTime] = useState<string>('01:00');
   const [format, setFormat] = useState<VideoFormat>('speaker_center');
   const [subtitleTheme, setSubtitleTheme] = useState<SubtitleTheme>('none');
-  const [overlayTitle, setOverlayTitle] = useState<string>('ESSE MOMENTO MUDOU TUDO 🚨');
+  const [overlayTitle, setOverlayTitle] = useState<string>('Momento em destaque');
   const [customHook, setCustomHook] = useState<string>('');
   const [ffmpegCommand, setFfmpegCommand] = useState<string>('');
   const [isCopiedCommand, setIsCopiedCommand] = useState<boolean>(false);
@@ -88,26 +101,141 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   const [confirmClearEditQueue, setConfirmClearEditQueue] = useState<boolean>(false);
   const [removeSilence, setRemoveSilence] = useState<boolean>(false);
 
-  // AI Vision Smart Framing State (Opus Clip / Vizard / Klap Standard)
+  // Framing State
   const [speaker1X, setSpeaker1X] = useState<number>(38);
   const [speaker1Y, setSpeaker1Y] = useState<number>(30);
   const [speaker2X, setSpeaker2X] = useState<number>(62);
   const [speaker2Y, setSpeaker2Y] = useState<number>(30);
   const [zoom, setZoom] = useState<number>(1.0);
   const [aiInsight, setAiInsight] = useState<string>(
-    'IA Vision: Enquadramento vertical 9:16 calibrado com respiro natural (Y=30%) e centro perfeito (X=50%) sem poluição visual.'
+    'Enquadramento 9:16 calibrado automaticamente. Clique no quadro para ajustar a posição.'
   );
   const [isAnalyzingFraming, setIsAnalyzingFraming] = useState<boolean>(false);
   const [activeCameraTarget, setActiveCameraTarget] = useState<1 | 2>(2);
   const [activeSceneFrameIdx, setActiveSceneFrameIdx] = useState<1 | 2 | 3>(2);
 
-  // Video ID resolution
   const videoId =
     videoInfo?.videoId ||
     videoUrl.match(/(?:v=|\/v\/|embed\/|youtu\.be\/|\/shorts\/|\/live\/)([A-Za-z0-9_-]{11})/)?.[1] ||
     '';
 
-  // Trigger Gemini Multimodal Vision to detect face coordinates on real scene frames
+  // Sync editor state whenever selectedCut changes
+  useEffect(() => {
+    if (selectedCut) {
+      setStartTime(selectedCut.startTime);
+      setEndTime(selectedCut.endTime);
+      setOverlayTitle(selectedCut.title || 'Momento em destaque');
+      setCustomHook(selectedCut.hook || '');
+      setFormat(selectedCut.recommendedFormat || 'speaker_center');
+      setSubtitleTheme(selectedCut.subtitleTheme || 'none');
+      setRemoveSilence(Boolean(selectedCut.removeSilence));
+      if (selectedCut.framing) {
+        setSpeaker1X(selectedCut.framing.speaker1X ?? 38);
+        setSpeaker1Y(selectedCut.framing.speaker1Y ?? 30);
+        setSpeaker2X(selectedCut.framing.speaker2X ?? 62);
+        setSpeaker2Y(selectedCut.framing.speaker2Y ?? 30);
+        setZoom(selectedCut.framing.zoom ?? 1.0);
+        if (selectedCut.framing.aiInsight) {
+          setAiInsight(selectedCut.framing.aiInsight);
+        }
+      }
+    }
+  }, [selectedCut]);
+
+  const startSec = parseTimeToSeconds(startTime);
+  const endSec = parseTimeToSeconds(endTime);
+  const duration = Math.max(0, endSec - startSec);
+  const isTooLong = duration > 180;
+  const isOptimal = duration >= 25 && duration <= 90;
+
+  // Detect whether current editor values differ from selectedCut (so cached downloadUrl isn't reused stale)
+  const isDirty = useMemo(() => {
+    if (!selectedCut) return true;
+    const origFraming = selectedCut.framing;
+    return (
+      startTime !== selectedCut.startTime ||
+      endTime !== selectedCut.endTime ||
+      format !== (selectedCut.recommendedFormat || 'speaker_center') ||
+      subtitleTheme !== (selectedCut.subtitleTheme || 'none') ||
+      overlayTitle !== (selectedCut.title || '') ||
+      Boolean(removeSilence) !== Boolean(selectedCut.removeSilence) ||
+      speaker1X !== (origFraming?.speaker1X ?? 38) ||
+      speaker1Y !== (origFraming?.speaker1Y ?? 30) ||
+      speaker2X !== (origFraming?.speaker2X ?? 62) ||
+      speaker2Y !== (origFraming?.speaker2Y ?? 30) ||
+      zoom !== (origFraming?.zoom ?? 1.0)
+    );
+  }, [
+    selectedCut,
+    startTime,
+    endTime,
+    format,
+    subtitleTheme,
+    overlayTitle,
+    removeSilence,
+    speaker1X,
+    speaker1Y,
+    speaker2X,
+    speaker2Y,
+    zoom,
+  ]);
+
+  // Helper that merges ALL current editor edits into a complete ViralCut
+  const getEditedCut = (): ViralCut => {
+    const framingConfig = {
+      speaker1X,
+      speaker1Y,
+      speaker2X,
+      speaker2Y,
+      zoom,
+      detectedFacesCount: selectedCut?.framing?.detectedFacesCount,
+      aiInsight,
+    };
+
+    if (selectedCut) {
+      return {
+        ...selectedCut,
+        title: overlayTitle,
+        startTime,
+        endTime,
+        startSeconds: startSec,
+        endSeconds: endSec,
+        durationSeconds: duration,
+        hook: customHook || selectedCut.hook || overlayTitle,
+        recommendedFormat: format,
+        subtitleTheme,
+        framing: framingConfig,
+        removeSilence,
+      };
+    }
+
+    return {
+      id: `cut-${Date.now()}`,
+      title: overlayTitle,
+      startTime,
+      endTime,
+      startSeconds: startSec,
+      endSeconds: endSec,
+      durationSeconds: duration,
+      viralityScore: 94,
+      hook: customHook || overlayTitle,
+      payoff: 'Conclusão forte',
+      neuromarketingTrigger: 'Curiosidade',
+      viralityAnalysis: 'Trecho personalizado no editor 9:16',
+      recommendedFormat: format,
+      subtitleTheme,
+      framing: framingConfig,
+      removeSilence,
+      caption: {
+        youtube: `${overlayTitle}\n\nAssista até o fim! #Shorts`,
+        instagram: `${overlayTitle}\n\nComente sua opinião abaixo!`,
+        tiktok: `${overlayTitle} #fyp #viral`,
+      },
+      hashtags: ['Shorts', 'Viral', 'Podcasts'],
+    };
+  };
+
+  // Trigger AI Vision face framing detection
   const handleDetectAiFraming = async () => {
     setIsAnalyzingFraming(true);
     try {
@@ -129,30 +257,29 @@ export const EditorTab: React.FC<EditorTabProps> = ({
         if (typeof data.zoom === 'number') setZoom(data.zoom);
         if (data.recommendedFormat) setFormat(data.recommendedFormat as VideoFormat);
         if (data.aiInsight) setAiInsight(data.aiInsight);
-        confetti({ particleCount: 35, spread: 50, origin: { y: 0.7 } });
       }
     } catch (err) {
-      console.warn('Falha ao detectar enquadramento via IA Vision:', err);
+      console.warn('Falha ao detectar enquadramento:', err);
     } finally {
       setIsAnalyzingFraming(false);
     }
   };
 
   const handleDownloadRealCut = async () => {
-    // If cut is already rendered, download directly
-    if (selectedCut?.downloadUrl) {
+    // Only reuse cached rendered file if editor parameters have NOT been modified
+    if (selectedCut?.downloadUrl && !isDirty) {
       const a = document.createElement('a');
       a.href = selectedCut.downloadUrl;
       a.download = `${(overlayTitle || 'corte_viral').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 30)}.mp4`;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      confetti({ particleCount: 50, spread: 60 });
       return;
     }
 
     setIsRenderingCut(true);
-    setRenderProgressMsg('Renderizando Gancho Cold-Open (4s) + Corte 1080p com Legenda Limpa...');
+    setRenderError('');
+    setRenderProgressMsg('Renderizando corte em 1080p...');
     try {
       const res = await authFetch('/api/download-youtube-cut', {
         method: 'POST',
@@ -195,47 +322,17 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
-      confetti({ particleCount: 60, spread: 70 });
+      confetti({ particleCount: 40, spread: 55, origin: { y: 0.7 } });
       setRenderError('');
     } catch (err: any) {
-      setRenderError(`Erro ao processar corte do YouTube: ${err.message}`);
+      setRenderError(`Erro ao renderizar corte: ${err.message}`);
     } finally {
       setIsRenderingCut(false);
       setRenderProgressMsg('');
     }
   };
 
-  // Sync state whenever selectedCut changes
-  useEffect(() => {
-    if (selectedCut) {
-      setStartTime(selectedCut.startTime);
-      setEndTime(selectedCut.endTime);
-      setOverlayTitle(selectedCut.title || 'MOMENTO VIRAL 🚨');
-      setCustomHook(selectedCut.hook || '');
-      setFormat(selectedCut.recommendedFormat || 'speaker_center');
-      if (selectedCut.subtitleTheme) {
-        setSubtitleTheme(selectedCut.subtitleTheme);
-      }
-      if (selectedCut.framing) {
-        setSpeaker1X(selectedCut.framing.speaker1X ?? 38);
-        setSpeaker1Y(selectedCut.framing.speaker1Y ?? 30);
-        setSpeaker2X(selectedCut.framing.speaker2X ?? 62);
-        setSpeaker2Y(selectedCut.framing.speaker2Y ?? 30);
-        setZoom(selectedCut.framing.zoom ?? 1.0);
-        if (selectedCut.framing.aiInsight) {
-          setAiInsight(selectedCut.framing.aiInsight);
-        }
-      }
-    }
-  }, [selectedCut]);
-
-  const startSec = parseTimeToSeconds(startTime);
-  const endSec = parseTimeToSeconds(endTime);
-  const duration = Math.max(0, endSec - startSec);
-  const isTooLong = duration > 180;
-  const isOptimal = duration >= 25 && duration <= 90;
-
-  // Generate FFmpeg command with exact 9:8 / 9:16 distortion-free AI coordinates
+  // Generate FFmpeg command
   useEffect(() => {
     const s1x = Number((speaker1X / 100).toFixed(3));
     const s1y = Number((speaker1Y / 100).toFixed(3));
@@ -288,25 +385,25 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   };
 
   const handleSaveToLibrary = () => {
+    const edited = getEditedCut();
     const newSavedCut: SavedCut = {
       id: `cut-${Date.now()}`,
       videoTitle: videoInfo?.title || 'Vídeo do YouTube',
       videoUrl: videoUrl || `https://www.youtube.com/watch?v=${videoId}`,
-      cutTitle: overlayTitle,
-      startTime,
-      endTime,
-      durationSeconds: duration,
-      format,
-      viralityScore: selectedCut?.viralityScore || 92,
-      caption: selectedCut?.caption?.youtube || `${overlayTitle}\n\n#Shorts #Viral`,
-      hashtags: selectedCut?.hashtags || ['Shorts', 'Viral', 'Podcast'],
+      cutTitle: edited.title,
+      startTime: edited.startTime,
+      endTime: edited.endTime,
+      durationSeconds: edited.durationSeconds,
+      format: edited.recommendedFormat,
+      viralityScore: edited.viralityScore,
+      caption: edited.caption?.youtube || `${edited.title}\n\n#Shorts #Viral`,
+      hashtags: edited.hashtags || ['Shorts', 'Viral', 'Podcast'],
       createdAt: new Date().toLocaleDateString('pt-BR'),
     };
 
     onSaveCut(newSavedCut);
     setIsSaved(true);
-    confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
-    setTimeout(() => setIsSaved(false), 3000);
+    setTimeout(() => setIsSaved(false), 2500);
   };
 
   const handleDownloadSrt = () => {
@@ -343,10 +440,10 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    confetti({ particleCount: 35, spread: 50 });
   };
 
   const handleExportPremiereXml = async () => {
+    setRenderError('');
     try {
       const res = await authFetch('/api/export-xml', {
         method: 'POST',
@@ -354,7 +451,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
         body: JSON.stringify({
           title: overlayTitle,
           videoTitle: videoInfo?.title || 'Podcast',
-          videoUrl: videoUrl,
+          videoUrl,
           startTime,
           endTime,
           durationSeconds: duration,
@@ -363,7 +460,10 @@ export const EditorTab: React.FC<EditorTabProps> = ({
           partBadge: selectedCut?.partBadge,
         }),
       });
-      if (!res.ok) throw new Error('Falha ao exportar XML');
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Falha ao exportar XML (HTTP ${res.status})`);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -374,24 +474,27 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      confetti({ particleCount: 35, spread: 50 });
     } catch (err: any) {
-      console.error(err);
+      setRenderError(err?.message || 'Não foi possível exportar o arquivo XML.');
     }
   };
 
+  const visibleFormats = useMemo(() => {
+    if (showAllFormats) return FORMAT_OPTIONS;
+    return FORMAT_OPTIONS.filter(
+      (opt) => POPULAR_FORMAT_IDS.includes(opt.id as VideoFormat) || opt.id === format
+    );
+  }, [showAllFormats, format]);
+
   return (
-    <div className="space-y-8 animate-fadeIn">
-      {/* Top Editing Queue Bar (Fila de Edição) */}
-      <div className="bg-[#141520] border border-zinc-800 rounded-2xl p-4 shadow-lg space-y-3">
+    <div className="space-y-6 animate-fadeIn">
+      {/* Compact Editing Queue Bar */}
+      <div className="bg-[#13141f] border border-zinc-800/90 rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <Scissors className="w-4 h-4 text-pink-400" />
-            <label className="text-xs font-extrabold text-white">
-              Fila de Edição ({viralCuts.length} {viralCuts.length === 1 ? 'corte' : 'cortes'})
-            </label>
-            <span className="text-[11px] text-zinc-400 hidden sm:inline">
-              — Selecione um corte para carregar os tempos ou limpe a fila
+            <Scissors className="w-4 h-4 text-violet-400" />
+            <span className="text-xs font-semibold text-white">
+              Fila de Edição ({viralCuts.length})
             </span>
           </div>
 
@@ -401,19 +504,18 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                 type="button"
                 onClick={() =>
                   onAddManualCut({
-                    title: overlayTitle || `🔥 [CORTE MANUAL #${viralCuts.length + 1}]`,
+                    title: overlayTitle || `Corte manual #${viralCuts.length + 1}`,
                     startTime,
                     endTime,
                     recommendedFormat: format,
                     subtitleTheme,
-                    hook: customHook || 'Momento selecionado manualmente no editor',
+                    hook: customHook || 'Trecho selecionado manualmente no editor',
                   })
                 }
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-300 text-[11px] font-bold transition"
-                title="Adicionar o intervalo atual como um novo corte na fila de edição"
+                className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>+ Novo Corte Manual</span>
+                <span>Novo corte</span>
               </button>
             )}
 
@@ -422,29 +524,28 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmClearEditQueue(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-950/40 hover:bg-red-900/50 border border-red-500/40 text-red-300 text-[11px] font-bold transition"
-                  title="Remover todos os cortes da Fila de Edição"
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-red-950/50 border border-zinc-800 hover:border-red-500/40 text-zinc-400 hover:text-red-300 text-xs font-medium transition cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Limpar Fila de Edição</span>
+                  <span>Limpar</span>
                 </button>
               ) : (
-                <div className="flex items-center gap-1.5 bg-red-950/70 border border-red-500/60 px-2.5 py-1 rounded-xl animate-fadeIn">
-                  <span className="text-[11px] font-bold text-red-200">Limpar {viralCuts.length} cortes?</span>
+                <div className="flex items-center gap-1.5 bg-red-950/50 border border-red-500/40 px-2.5 py-1 rounded-xl">
+                  <span className="text-[11px] font-medium text-red-200">Remover {viralCuts.length}?</span>
                   <button
                     type="button"
                     onClick={() => {
                       onClearEditQueue();
                       setConfirmClearEditQueue(false);
                     }}
-                    className="px-2 py-0.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-extrabold transition"
+                    className="px-2 py-0.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold cursor-pointer"
                   >
-                    Sim, Limpar
+                    Sim
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmClearEditQueue(false)}
-                    className="px-2 py-0.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-semibold transition"
+                    className="px-2 py-0.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] cursor-pointer"
                   >
                     Cancelar
                   </button>
@@ -455,29 +556,27 @@ export const EditorTab: React.FC<EditorTabProps> = ({
         </div>
 
         {viralCuts.length > 0 ? (
-          <div className="flex gap-2.5 overflow-x-auto pb-1 scrollbar-none">
+          <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
             {viralCuts.map((cut, idx) => {
               const isSelected = selectedCut?.id === cut.id;
               return (
                 <div
                   key={cut.id || idx}
-                  className={`flex-shrink-0 rounded-xl text-xs font-bold transition-all flex items-center border ${
+                  className={`flex-shrink-0 rounded-xl text-xs font-medium transition flex items-center border ${
                     isSelected
-                      ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white border-pink-400 shadow-md shadow-pink-900/40'
-                      : 'bg-zinc-900/90 hover:bg-zinc-800 text-zinc-300 border-zinc-800'
+                      ? 'bg-violet-600 text-white border-violet-500'
+                      : 'bg-[#0b0c12] hover:bg-zinc-800/80 text-zinc-300 border-zinc-800'
                   }`}
                 >
                   <button
                     type="button"
                     onClick={() => setSelectedCut(cut)}
-                    className="px-3.5 py-2.5 flex items-center gap-2 text-left"
+                    className="px-3 py-2 flex items-center gap-2 text-left cursor-pointer"
                   >
-                    <span className="w-5 h-5 rounded-full bg-black/40 text-[10px] flex items-center justify-center">
-                      {idx + 1}
-                    </span>
-                    <span className="truncate max-w-[180px]">{cut.title}</span>
-                    <span className={`text-[10px] font-mono ${isSelected ? 'text-pink-100' : 'text-zinc-400'}`}>
-                      [{cut.startTime} → {cut.endTime}]
+                    <span className="text-[11px] opacity-75 tabular-nums">{idx + 1}.</span>
+                    <span className="truncate max-w-[170px]">{cut.title}</span>
+                    <span className="text-[11px] font-mono opacity-75">
+                      {cut.startTime}–{cut.endTime}
                     </span>
                   </button>
                   {onDeleteEditCut && (
@@ -487,12 +586,12 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                         e.stopPropagation();
                         onDeleteEditCut(cut.id);
                       }}
-                      className={`mr-2 p-1 rounded-lg transition ${
+                      aria-label={`Remover ${cut.title}`}
+                      className={`mr-1.5 p-1 rounded-lg transition cursor-pointer ${
                         isSelected
-                          ? 'hover:bg-black/30 text-white/80 hover:text-white'
-                          : 'hover:bg-red-950/60 text-zinc-500 hover:text-red-400'
+                          ? 'hover:bg-black/20 text-white/80 hover:text-white'
+                          : 'hover:bg-red-950/50 text-zinc-500 hover:text-red-400'
                       }`}
-                      title="Remover este corte da fila de edição"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -502,46 +601,35 @@ export const EditorTab: React.FC<EditorTabProps> = ({
             })}
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 py-2.5 px-3.5 rounded-xl bg-[#0e0f17] border border-zinc-800/80 text-xs text-zinc-400">
-            <span>
-              Fila de edição limpa! Você pode ajustar os tempos livremente abaixo, analisar um novo vídeo na aba 1 ou criar cortes manuais.
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 py-2.5 px-3.5 rounded-xl bg-[#0b0c12] border border-zinc-800 text-xs text-zinc-400">
+            <span>Ajuste os tempos abaixo ou analise um vídeo para preencher a fila.</span>
             {onRestoreDefaultCuts && (
               <button
                 type="button"
                 onClick={onRestoreDefaultCuts}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-semibold transition"
+                className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Restaurar Cortes de Exemplo</span>
+                <span>Carregar exemplo</span>
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* Main Grid: Controls & Preview */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        
-        {/* Left Column: Editor Controls (7 cols) */}
-        <div className="lg:col-span-7 space-y-6">
-          <div className="bg-[#141520] border border-zinc-800 rounded-3xl p-6 shadow-xl space-y-6">
-            
-            {/* Header */}
-            <div className="flex items-center justify-between pb-4 border-b border-zinc-800">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-400">
-                  <Sliders className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-bold text-white">Ajuste Fino do Corte</h3>
-                  <p className="text-xs text-zinc-400">Configure os tempos, formato e título de overlay</p>
-                </div>
+      {/* Main Grid: Controls (7 cols) + Preview (5 cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 space-y-4">
+          <div className="bg-[#13141f] border border-zinc-800/90 rounded-2xl p-5 sm:p-6 space-y-5">
+            {/* Header + Duration Pill */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white">Editor do Corte</h2>
+                <p className="text-xs text-zinc-400 mt-0.5">Ajuste duração, enquadramento e legenda antes de publicar.</p>
               </div>
 
-              {/* Duration Status Tag */}
               <div
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold border flex items-center gap-1.5 tabular-nums ${
                   isTooLong
                     ? 'bg-red-950/40 border-red-500/40 text-red-300'
                     : isOptimal
@@ -549,209 +637,210 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                     : 'bg-amber-950/40 border-amber-500/40 text-amber-300'
                 }`}
               >
-                <span>Duração: {duration}s</span>
+                <span>{duration}s</span>
                 {isTooLong && <AlertTriangle className="w-3.5 h-3.5 text-red-400" />}
               </div>
             </div>
 
-            {/* Warning if video exceeds 180s (from Colab script) */}
+            {/* 3 Clean Sub-tabs */}
+            <div role="tablist" aria-label="Opções do editor" className="grid grid-cols-3 gap-1 p-1 bg-[#0b0c12] border border-zinc-800 rounded-xl">
+              {[
+                { id: 'cut' as const, label: 'Corte & Formato', icon: <Scissors className="w-3.5 h-3.5" /> },
+                { id: 'framing' as const, label: 'Enquadramento', icon: <Crop className="w-3.5 h-3.5" /> },
+                { id: 'style' as const, label: 'Estilo & Áudio', icon: <Type className="w-3.5 h-3.5" /> },
+              ].map((tab) => {
+                const active = editorSubTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setEditorSubTab(tab.id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? 'bg-violet-600 text-white'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70'
+                    }`}
+                  >
+                    {tab.icon}
+                    <span className="truncate">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             {isTooLong && (
-              <div className="flex items-start gap-2.5 p-3.5 bg-red-950/30 border border-red-600/40 rounded-2xl text-xs text-red-300">
+              <div className="flex items-start gap-2.5 p-3 bg-red-950/30 border border-red-500/40 rounded-xl text-xs text-red-200">
                 <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                 <p>
-                  <strong>Atenção:</strong> O trecho tem mais de 3 minutos ({duration} segundos). O algoritmo do YouTube não o classificará como Short vertical e ele pode perder a entrega orgânica rápida. Reduza o tempo para menos de 90s para máxima viralidade.
+                  Este trecho tem mais de 3 minutos ({duration}s). Recomendamos menos de 90s para YouTube Shorts, Reels e TikTok.
                 </p>
               </div>
             )}
 
-            {/* Time Adjustments Row */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Start Time Box */}
-              <div className="p-4 bg-[#0e0f17] border border-zinc-800 rounded-2xl space-y-2">
-                <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
-                  <span>Tempo Inicial</span>
-                  <span className="text-[10px] text-zinc-500 font-mono">MM:SS</span>
-                </label>
-                <input
-                  type="text"
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  placeholder="00:15"
-                  className="w-full px-3 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-base font-mono font-bold text-white focus:outline-none focus:border-purple-500 text-center"
-                />
-                <div className="flex gap-1.5 pt-1">
-                  <button
-                    onClick={() => handleAdjustStart(-5)}
-                    className="flex-1 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300 transition"
-                  >
-                    -5s
-                  </button>
-                  <button
-                    onClick={() => handleAdjustStart(-1)}
-                    className="flex-1 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300 transition"
-                  >
-                    -1s
-                  </button>
-                  <button
-                    onClick={() => handleAdjustStart(1)}
-                    className="flex-1 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300 transition"
-                  >
-                    +1s
-                  </button>
-                  <button
-                    onClick={() => handleAdjustStart(5)}
-                    className="flex-1 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300 transition"
-                  >
-                    +5s
-                  </button>
-                </div>
-              </div>
-
-              {/* End Time Box */}
-              <div className="p-4 bg-[#0e0f17] border border-zinc-800 rounded-2xl space-y-2">
-                <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
-                  <span>Tempo Final</span>
-                  <span className="text-[10px] text-zinc-500 font-mono">MM:SS</span>
-                </label>
-                <input
-                  type="text"
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  placeholder="01:00"
-                  className="w-full px-3 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-base font-mono font-bold text-white focus:outline-none focus:border-purple-500 text-center"
-                />
-                <div className="flex gap-1.5 pt-1">
-                  <button
-                    onClick={() => handleAdjustEnd(-5)}
-                    className="flex-1 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300 transition"
-                  >
-                    -5s
-                  </button>
-                  <button
-                    onClick={() => handleAdjustEnd(-1)}
-                    className="flex-1 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300 transition"
-                  >
-                    -1s
-                  </button>
-                  <button
-                    onClick={() => handleAdjustEnd(1)}
-                    className="flex-1 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300 transition"
-                  >
-                    +1s
-                  </button>
-                  <button
-                    onClick={() => handleAdjustEnd(5)}
-                    className="flex-1 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-300 transition"
-                  >
-                    +5s
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Video Format Selector */}
-            <div className="space-y-2.5">
-              <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
-                <span>Formato de Conversão de Vídeo</span>
-                <span className="text-[10px] text-pink-400">Compatível com FFmpeg</span>
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {FORMAT_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    onClick={() => setFormat(opt.id as VideoFormat)}
-                    className={`p-3.5 rounded-2xl border text-left transition-all ${
-                      format === opt.id
-                        ? 'bg-gradient-to-r from-purple-900/40 to-pink-900/40 border-pink-500 text-white shadow-md shadow-pink-950/40'
-                        : 'bg-[#0e0f17] border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-bold text-white">{opt.label}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-semibold">
-                        {opt.badge}
-                      </span>
+            {/* SUB-TAB 1: CORTE & FORMATO */}
+            {editorSubTab === 'cut' && (
+              <div className="space-y-5 animate-fadeIn">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="p-3.5 bg-[#0b0c12] border border-zinc-800 rounded-xl space-y-2">
+                    <label htmlFor="start-time-input" className="text-xs font-medium text-zinc-300 flex items-center justify-between">
+                      <span>Início</span>
+                      <span className="text-[11px] text-zinc-500 font-mono">MM:SS</span>
+                    </label>
+                    <input
+                      id="start-time-input"
+                      type="text"
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      placeholder="00:15"
+                      className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-sm font-mono font-semibold text-white text-center"
+                    />
+                    <div className="grid grid-cols-4 gap-1">
+                      {[-5, -1, 1, 5].map((delta) => (
+                        <button
+                          key={delta}
+                          type="button"
+                          onClick={() => handleAdjustStart(delta)}
+                          className="py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 transition cursor-pointer"
+                        >
+                          {delta > 0 ? `+${delta}s` : `${delta}s`}
+                        </button>
+                      ))}
                     </div>
-                    <p className="text-[11px] text-zinc-400 leading-snug">{opt.desc}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
+                  </div>
 
-            {/* Interactive 16:9 AI Vision Framing Monitor (Opus Clip / Vizard.ai / Klap Standard) */}
-            <div className="p-4 sm:p-5 bg-[#0c0d14] border border-purple-500/30 rounded-2xl space-y-4 shadow-inner">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-pink-400" />
-                    Radar IA Vision: Detecção Facial & Proporção Real 1:1 (Sem Distorção)
-                  </span>
-                  <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Clique na imagem 16:9 abaixo para posicionar exatamente a Câmera 1 (Host) ou Câmera 2 (Convidado), ou peça para a IA detectar os rostos nos quadros do vídeo.
-                  </p>
+                  <div className="p-3.5 bg-[#0b0c12] border border-zinc-800 rounded-xl space-y-2">
+                    <label htmlFor="end-time-input" className="text-xs font-medium text-zinc-300 flex items-center justify-between">
+                      <span>Fim</span>
+                      <span className="text-[11px] text-zinc-500 font-mono">MM:SS</span>
+                    </label>
+                    <input
+                      id="end-time-input"
+                      type="text"
+                      value={endTime}
+                      onChange={(e) => setEndTime(e.target.value)}
+                      placeholder="01:00"
+                      className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-sm font-mono font-semibold text-white text-center"
+                    />
+                    <div className="grid grid-cols-4 gap-1">
+                      {[-5, -1, 1, 5].map((delta) => (
+                        <button
+                          key={delta}
+                          type="button"
+                          onClick={() => handleAdjustEnd(delta)}
+                          className="py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 transition cursor-pointer"
+                        >
+                          {delta > 0 ? `+${delta}s` : `${delta}s`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
 
-                <button
-                  onClick={handleDetectAiFraming}
-                  disabled={isAnalyzingFraming}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:opacity-95 text-white text-xs font-bold shadow-md shadow-purple-950/50 transition disabled:opacity-50"
-                >
-                  <Sparkles className={`w-3.5 h-3.5 ${isAnalyzingFraming ? 'animate-spin' : ''}`} />
-                  <span>{isAnalyzingFraming ? 'Analisando Quadros com IA...' : '🤖 IA: Auto-Detectar Rostos'}</span>
-                </button>
-              </div>
-
-              {/* AI Insight Banner */}
-              <div className="px-3 py-2 rounded-xl bg-purple-950/30 border border-purple-500/20 text-[11px] text-purple-200 flex items-center justify-between gap-2">
-                <span>{aiInsight}</span>
-                <div className="flex items-center gap-1 shrink-0">
-                  {[1, 2, 3].map((frameNum) => (
+                {/* Format Selector (4 popular by default + toggle) */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-300">Formato do vídeo</span>
                     <button
-                      key={frameNum}
-                      onClick={() => setActiveSceneFrameIdx(frameNum as 1 | 2 | 3)}
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
-                        activeSceneFrameIdx === frameNum
-                          ? 'bg-pink-600 text-white'
-                          : 'bg-zinc-800 text-zinc-400 hover:text-white'
-                      }`}
-                      title={`Ver quadro real da cena ${frameNum} do vídeo`}
+                      type="button"
+                      onClick={() => setShowAllFormats((prev) => !prev)}
+                      className="text-xs text-violet-400 hover:text-violet-300 font-medium cursor-pointer"
                     >
-                      Cena {frameNum}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 16:9 Widescreen Interactive Studio Monitor */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-[11px]">
-                  <div className="flex items-center gap-2">
-                    <span className="text-zinc-400 font-semibold">Clique no quadro para mover:</span>
-                    <button
-                      onClick={() => setActiveCameraTarget(1)}
-                      className={`px-2.5 py-1 rounded-lg font-bold transition border ${
-                        activeCameraTarget === 1
-                          ? 'bg-cyan-950/80 border-cyan-400 text-cyan-300 shadow'
-                          : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      🎯 Câmera 1 (Host • X:{speaker1X}%)
-                    </button>
-                    <button
-                      onClick={() => setActiveCameraTarget(2)}
-                      className={`px-2.5 py-1 rounded-lg font-bold transition border ${
-                        activeCameraTarget === 2
-                          ? 'bg-yellow-950/80 border-yellow-400 text-yellow-300 shadow'
-                          : 'bg-zinc-900 border-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      🎯 Câmera 2 (Convidado • X:{speaker2X}%)
+                      {showAllFormats ? 'Mostrar menos' : `Ver mais formatos (${FORMAT_OPTIONS.length})`}
                     </button>
                   </div>
-                  <span className="text-zinc-500 font-mono hidden sm:inline">Zoom: {zoom.toFixed(2)}x</span>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {visibleFormats.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setFormat(opt.id as VideoFormat)}
+                        className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                          format === opt.id
+                            ? 'bg-violet-600/15 border-violet-500 text-white'
+                            : 'bg-[#0b0c12] border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-xs font-semibold text-white truncate">{opt.label}</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 shrink-0">
+                            {opt.aspect}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-zinc-400 line-clamp-2 leading-snug">{opt.desc}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* SUB-TAB 2: ENQUADRAMENTO */}
+            {editorSubTab === 'framing' && (
+              <div className="space-y-4 animate-fadeIn">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-zinc-400">
+                    Clique na imagem 16:9 para posicionar a câmera ou use a detecção automática.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleDetectAiFraming}
+                    disabled={isAnalyzingFraming}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <Sparkles className={`w-3.5 h-3.5 ${isAnalyzingFraming ? 'animate-spin' : ''}`} />
+                    <span>{isAnalyzingFraming ? 'Detectando...' : 'Auto-detectar rostos'}</span>
+                  </button>
                 </div>
 
-                {/* Clickable 16:9 Frame Canvas */}
+                {/* Camera target & Scene frame selectors */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setActiveCameraTarget(1)}
+                      className={`px-2.5 py-1 rounded-lg font-medium border transition cursor-pointer ${
+                        activeCameraTarget === 1
+                          ? 'bg-cyan-950/60 border-cyan-500/70 text-cyan-200'
+                          : 'bg-[#0b0c12] border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      Câmera 1 ({speaker1X}%)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveCameraTarget(2)}
+                      className={`px-2.5 py-1 rounded-lg font-medium border transition cursor-pointer ${
+                        activeCameraTarget === 2
+                          ? 'bg-amber-950/60 border-amber-500/70 text-amber-200'
+                          : 'bg-[#0b0c12] border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      Câmera 2 ({speaker2X}%)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3].map((frameNum) => (
+                      <button
+                        key={frameNum}
+                        type="button"
+                        onClick={() => setActiveSceneFrameIdx(frameNum as 1 | 2 | 3)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+                          activeSceneFrameIdx === frameNum
+                            ? 'bg-zinc-700 text-white'
+                            : 'bg-[#0b0c12] text-zinc-400 hover:text-white border border-zinc-800'
+                        }`}
+                      >
+                        Quadro {frameNum}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Interactive 16:9 Frame Monitor */}
                 <div
                   onClick={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
@@ -767,30 +856,24 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                       setSpeaker2Y(clampedY);
                     }
                   }}
-                  className="relative w-full aspect-video rounded-xl overflow-hidden border-2 border-zinc-800 hover:border-purple-500/60 cursor-crosshair bg-black select-none shadow-lg group"
-                  title="Clique em cima do rosto do participante para centralizar a câmera instantaneamente"
+                  className="relative w-full aspect-video rounded-xl overflow-hidden border border-zinc-700 hover:border-violet-500/70 cursor-crosshair bg-black select-none"
+                  title="Clique sobre o rosto para centralizar a câmera selecionada"
                 >
                   <img
                     src={`https://img.youtube.com/vi/${videoId}/${activeSceneFrameIdx}.jpg`}
                     onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src =
-                        videoInfo?.thumbnail || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+                      const img = e.currentTarget;
+                      if (!img.dataset.triedFallback) {
+                        img.dataset.triedFallback = 'true';
+                        img.src =
+                          videoInfo?.thumbnail || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+                      }
                     }}
-                    alt="Quadro 16:9 do Vídeo"
+                    alt="Quadro 16:9 do vídeo"
                     className="w-full h-full object-cover opacity-90"
                   />
 
-                  {/* Subtle Rule-of-Thirds Grid */}
-                  <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none">
-                    <div className="border-r border-b border-white/10" />
-                    <div className="border-r border-b border-white/10" />
-                    <div className="border-b border-white/10" />
-                    <div className="border-r border-b border-white/10" />
-                    <div className="border-r border-b border-white/10" />
-                    <div className="border-b border-white/10" />
-                  </div>
-
-                  {/* Camera 1 (Host - Left) Crop Box Indicator */}
+                  {/* Camera 1 Crop Box */}
                   <div
                     style={{
                       left: `${speaker1X}%`,
@@ -799,22 +882,18 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                       height: `${Math.round(76 / zoom)}%`,
                       transform: 'translate(-50%, -50%)',
                     }}
-                    className={`absolute border-2 rounded-xl pointer-events-none transition-all duration-150 flex flex-col justify-between p-1.5 ${
+                    className={`absolute border-2 rounded-lg pointer-events-none transition-all duration-150 p-1 ${
                       activeCameraTarget === 1
-                        ? 'border-cyan-400 bg-cyan-400/15 shadow-[0_0_15px_rgba(34,211,238,0.5)] z-20'
-                        : 'border-cyan-400/70 bg-cyan-400/5 z-10'
+                        ? 'border-cyan-400 bg-cyan-400/15 z-20'
+                        : 'border-cyan-400/60 bg-cyan-400/5 z-10'
                     }`}
                   >
-                    <span className="px-1.5 py-0.5 rounded bg-black/85 text-cyan-300 text-[9px] font-black w-fit">
-                      CÂM 1 (HOST) • {speaker1X}%
-                    </span>
-                    <div className="w-2 h-2 rounded-full bg-cyan-400 self-center" />
-                    <span className="text-[8px] font-mono text-cyan-200/80 bg-black/60 px-1 rounded self-end">
-                      9:8 / 9:16
+                    <span className="px-1.5 py-0.5 rounded bg-black/80 text-cyan-300 text-[10px] font-semibold">
+                      Câm 1
                     </span>
                   </div>
 
-                  {/* Camera 2 (Guest - Right) Crop Box Indicator */}
+                  {/* Camera 2 Crop Box */}
                   <div
                     style={{
                       left: `${speaker2X}%`,
@@ -823,393 +902,398 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                       height: `${Math.round(76 / zoom)}%`,
                       transform: 'translate(-50%, -50%)',
                     }}
-                    className={`absolute border-2 rounded-xl pointer-events-none transition-all duration-150 flex flex-col justify-between p-1.5 ${
+                    className={`absolute border-2 rounded-lg pointer-events-none transition-all duration-150 p-1 ${
                       activeCameraTarget === 2
-                        ? 'border-yellow-400 bg-yellow-400/15 shadow-[0_0_15px_rgba(250,204,21,0.5)] z-20'
-                        : 'border-yellow-400/70 bg-yellow-400/5 z-10'
+                        ? 'border-amber-400 bg-amber-400/15 z-20'
+                        : 'border-amber-400/60 bg-amber-400/5 z-10'
                     }`}
                   >
-                    <span className="px-1.5 py-0.5 rounded bg-black/85 text-yellow-300 text-[9px] font-black w-fit">
-                      CÂM 2 (CONVIDADO) • {speaker2X}%
-                    </span>
-                    <div className="w-2 h-2 rounded-full bg-yellow-400 self-center" />
-                    <span className="text-[8px] font-mono text-yellow-200/80 bg-black/60 px-1 rounded self-end">
-                      9:8 / 9:16
+                    <span className="px-1.5 py-0.5 rounded bg-black/80 text-amber-300 text-[10px] font-semibold">
+                      Câm 2
                     </span>
                   </div>
                 </div>
-              </div>
 
-              {/* Fine-tune Sliders & Studio Presets */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <div className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-1">
-                  <div className="flex justify-between text-[10px] font-bold">
-                    <span className="text-cyan-400">Posição Câmera 1 (Esq)</span>
-                    <span className="text-white font-mono">{speaker1X}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={15}
-                    max={85}
-                    value={speaker1X}
-                    onChange={(e) => setSpeaker1X(Number(e.target.value))}
-                    className="w-full accent-cyan-400 cursor-pointer h-1.5 bg-zinc-800 rounded-lg"
-                  />
-                </div>
-
-                <div className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-1">
-                  <div className="flex justify-between text-[10px] font-bold">
-                    <span className="text-yellow-400">Posição Câmera 2 (Dir)</span>
-                    <span className="text-white font-mono">{speaker2X}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={15}
-                    max={85}
-                    value={speaker2X}
-                    onChange={(e) => setSpeaker2X(Number(e.target.value))}
-                    className="w-full accent-yellow-400 cursor-pointer h-1.5 bg-zinc-800 rounded-lg"
-                  />
-                </div>
-
-                <div className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-1">
-                  <div className="flex justify-between text-[10px] font-bold">
-                    <span className="text-pink-400">Zoom Óptico Sem Distorção</span>
-                    <span className="text-white font-mono">{zoom.toFixed(2)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={1.0}
-                    max={1.6}
-                    step={0.05}
-                    value={zoom}
-                    onChange={(e) => setZoom(Number(e.target.value))}
-                    className="w-full accent-pink-500 cursor-pointer h-1.5 bg-zinc-800 rounded-lg"
-                  />
-                </div>
-              </div>
-
-              {/* Quick Studio Calibration Presets */}
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[10px] text-zinc-400 font-semibold mr-1">Presets Rápidos:</span>
-                <button
-                  onClick={() => {
-                    setSpeaker1X(50);
-                    setSpeaker1Y(30);
-                    setSpeaker2X(50);
-                    setSpeaker2Y(30);
-                    setZoom(1.0);
-                    setFormat('speaker_center');
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-purple-900/60 hover:bg-purple-800 border border-purple-500/40 text-[10px] font-bold text-purple-200 transition"
-                >
-                  🎯 Solo Centralizado (50% • 9:16)
-                </button>
-                <button
-                  onClick={() => {
-                    setSpeaker1X(38);
-                    setSpeaker1Y(30);
-                    setSpeaker2X(62);
-                    setSpeaker2Y(30);
-                    setZoom(1.0);
-                    setFormat('split_screen');
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[10px] font-bold text-zinc-200 transition"
-                >
-                  🎙️ Mesa Podcast Dupla (38% / 62%)
-                </button>
-                <button
-                  onClick={() => {
-                    setSpeaker1X(34);
-                    setSpeaker1Y(30);
-                    setSpeaker2X(66);
-                    setSpeaker2Y(30);
-                    setZoom(1.0);
-                    setFormat('split_screen');
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[10px] font-bold text-zinc-200 transition"
-                >
-                  👥 Sofá / Dupla (34% / 66%)
-                </button>
-                <button
-                  onClick={() => {
-                    setSpeaker1X(38);
-                    setSpeaker1Y(30);
-                    setSpeaker2X(62);
-                    setSpeaker2Y(30);
-                    setZoom(1.0);
-                    setFormat('dynamic_reframe');
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[10px] font-bold text-zinc-200 transition"
-                >
-                  🔄 Auto-Reframe IA (38/62)
-                </button>
-              </div>
-            </div>
-
-            {/* Subtitle Theme Customizer (Hormozi / Submagic / MrBeast) */}
-            <div className="space-y-2.5">
-              <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-yellow-400" />
-                  Estilo Visual de Legendas Virais (Submagic / Alex Hormozi)
-                </span>
-                <span className="text-[10px] text-zinc-400">Animação palavra por palavra</span>
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {SUBTITLE_THEMES.map((th) => (
+                {/* Quick Presets */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-zinc-500 mr-1">Predefinições:</span>
                   <button
-                    key={th.id}
-                    onClick={() => setSubtitleTheme(th.id as SubtitleTheme)}
-                    className={`p-3 rounded-2xl border text-center transition-all flex flex-col items-center gap-1 ${
-                      subtitleTheme === th.id
-                        ? 'bg-zinc-800 border-yellow-400 shadow-md shadow-yellow-900/20'
-                        : 'bg-[#0e0f17] border-zinc-800 hover:border-zinc-700'
+                    type="button"
+                    onClick={() => {
+                      setSpeaker1X(50);
+                      setSpeaker1Y(30);
+                      setSpeaker2X(50);
+                      setSpeaker2Y(30);
+                      setZoom(1.0);
+                      setFormat('speaker_center');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 transition cursor-pointer"
+                  >
+                    Solo centralizado
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpeaker1X(38);
+                      setSpeaker1Y(30);
+                      setSpeaker2X(62);
+                      setSpeaker2Y(30);
+                      setZoom(1.0);
+                      setFormat('split_screen');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 transition cursor-pointer"
+                  >
+                    Mesa dupla (38/62)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpeaker1X(38);
+                      setSpeaker1Y(30);
+                      setSpeaker2X(62);
+                      setSpeaker2Y(30);
+                      setZoom(1.0);
+                      setFormat('dynamic_reframe');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 transition cursor-pointer"
+                  >
+                    Auto-reframe IA
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowFineTuneSliders((prev) => !prev)}
+                    className="ml-auto flex items-center gap-1 text-xs text-violet-400 hover:text-violet-300 font-medium cursor-pointer"
+                  >
+                    <Sliders className="w-3.5 h-3.5" />
+                    <span>{showFineTuneSliders ? 'Ocultar ajuste fino' : 'Ajuste fino'}</span>
+                  </button>
+                </div>
+
+                {/* Collapsible Manual Sliders */}
+                {showFineTuneSliders && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-[#0b0c12] border border-zinc-800 rounded-xl animate-fadeIn">
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-zinc-400">
+                        <span>Câmera 1 — Horizontal (X)</span>
+                        <span className="font-mono text-zinc-200">{speaker1X}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={15}
+                        max={85}
+                        value={speaker1X}
+                        onChange={(e) => setSpeaker1X(Number(e.target.value))}
+                        className="w-full accent-violet-500 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-zinc-400">
+                        <span>Câmera 1 — Vertical (Y)</span>
+                        <span className="font-mono text-zinc-200">{speaker1Y}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={80}
+                        value={speaker1Y}
+                        onChange={(e) => setSpeaker1Y(Number(e.target.value))}
+                        className="w-full accent-violet-500 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-zinc-400">
+                        <span>Câmera 2 — Horizontal (X)</span>
+                        <span className="font-mono text-zinc-200">{speaker2X}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={15}
+                        max={85}
+                        value={speaker2X}
+                        onChange={(e) => setSpeaker2X(Number(e.target.value))}
+                        className="w-full accent-violet-500 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-zinc-400">
+                        <span>Câmera 2 — Vertical (Y)</span>
+                        <span className="font-mono text-zinc-200">{speaker2Y}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={80}
+                        value={speaker2Y}
+                        onChange={(e) => setSpeaker2Y(Number(e.target.value))}
+                        className="w-full accent-violet-500 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2 space-y-1">
+                      <div className="flex justify-between text-[11px] text-zinc-400">
+                        <span>Zoom</span>
+                        <span className="font-mono text-zinc-200">{zoom.toFixed(2)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1.0}
+                        max={1.6}
+                        step={0.05}
+                        value={zoom}
+                        onChange={(e) => setZoom(Number(e.target.value))}
+                        className="w-full accent-violet-500 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {aiInsight && (
+                  <p className="text-[11px] text-zinc-400 bg-[#0b0c12] border border-zinc-800/80 rounded-xl px-3 py-2">
+                    {aiInsight}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* SUB-TAB 3: ESTILO & ÁUDIO */}
+            {editorSubTab === 'style' && (
+              <div className="space-y-5 animate-fadeIn">
+                {/* Subtitle Theme Selector */}
+                <div className="space-y-2">
+                  <span className="text-xs font-medium text-zinc-300 block">Estilo das legendas</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {SUBTITLE_THEMES.map((th) => (
+                      <button
+                        key={th.id}
+                        type="button"
+                        onClick={() => setSubtitleTheme(th.id as SubtitleTheme)}
+                        className={`p-2.5 rounded-xl border text-center transition flex flex-col items-center gap-1 cursor-pointer ${
+                          subtitleTheme === th.id
+                            ? 'bg-violet-600/15 border-violet-500 text-white'
+                            : 'bg-[#0b0c12] border-zinc-800 hover:border-zinc-700 text-zinc-300'
+                        }`}
+                      >
+                        <div
+                          className="w-4 h-4 rounded-full border border-black/40 flex items-center justify-center"
+                          style={{ backgroundColor: th.color }}
+                        >
+                          {subtitleTheme === th.id && (
+                            <span className="text-[9px] text-black font-black">✓</span>
+                          )}
+                        </div>
+                        <span className="text-[11px] font-semibold text-white line-clamp-1">{th.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Plain-Portuguese Impact Preview + Title Input */}
+                <div className="p-4 bg-[#0b0c12] border border-zinc-800 rounded-xl space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">Prévia de impacto (4s iniciais)</span>
+                    {selectedCut?.partBadge && (
+                      <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] font-semibold">
+                        {selectedCut.partBadge}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Os 4 segundos mais marcantes do corte (
+                    <span className="font-mono text-zinc-300">
+                      {selectedCut?.teaserStartTime || startTime} – {selectedCut?.teaserEndTime || endTime}
+                    </span>
+                    ) abrem o vídeo para aumentar a retenção.
+                  </p>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="cut-title-input" className="text-xs font-medium text-zinc-300 block">
+                      Título do vídeo (usado na publicação)
+                    </label>
+                    <input
+                      id="cut-title-input"
+                      type="text"
+                      value={overlayTitle}
+                      onChange={(e) => setOverlayTitle(e.target.value)}
+                      placeholder="Ex: O segredo da disciplina diária..."
+                      className="w-full px-3 py-2 bg-[#13141f] border border-zinc-800 rounded-lg text-sm font-medium text-white placeholder-zinc-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Remove Silence Toggle */}
+                <div className="p-4 bg-[#0b0c12] border border-zinc-800 rounded-xl flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-semibold text-white block">Remover silêncios</span>
+                    <p className="text-xs text-zinc-400">
+                      Corta pausas longas automaticamente para deixar a fala mais dinâmica.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={removeSilence}
+                    onClick={() => setRemoveSilence((prev) => !prev)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition shrink-0 cursor-pointer ${
+                      removeSilence
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-zinc-800 text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
-                    <div
-                      className="w-5 h-5 rounded-full border border-black/50 shadow flex items-center justify-center"
-                      style={{ backgroundColor: th.color }}
-                    >
-                      {subtitleTheme === th.id && <span className="text-[10px] text-black font-black">✓</span>}
-                    </div>
-                    <span className="text-xs font-bold text-white mt-0.5">{th.name}</span>
-                    <span className="text-[9px] text-zinc-400 line-clamp-1 leading-tight">{th.desc}</span>
+                    {removeSilence ? 'Ativado' : 'Desativado'}
                   </button>
-                ))}
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* Cold-Open Climax Hook & Video Metadata Title */}
-            <div className="space-y-3 p-4 bg-gradient-to-r from-amber-950/30 via-[#0e0f17] to-purple-950/30 border border-amber-500/30 rounded-2xl">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  Opção 3 Ativa: Gancho Cold-Open Clímax (00:00–00:04) + Tela Zero Poluição
-                </span>
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-black">
-                  {selectedCut?.partBadge || 'PARTE 1'}
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-300 leading-relaxed">
-                O vídeo renderizado começa com os <strong>4 segundos mais explosivos do próprio corte</strong> (
-                <code className="text-amber-300 font-mono">
-                  {selectedCut?.teaserStartTime || startTime} → {selectedCut?.teaserEndTime || endTime}
-                </code>
-                : <em>"{selectedCut?.teaserText || customHook || overlayTitle}"</em>) antes de tocar a história completa, com legenda dinâmica limpa de <strong>2 palavras</strong> sem caixas cobrindo o rosto.
-              </p>
-
-              <div className="space-y-1.5 pt-1">
-                <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <Type className="w-3.5 h-3.5 text-yellow-400" />
-                    Título do Vídeo (Para o Post no YouTube / TikTok / Reels — Não polui a tela)
-                  </span>
-                </label>
-                <input
-                  type="text"
-                  value={overlayTitle}
-                  onChange={(e) => setOverlayTitle(e.target.value)}
-                  placeholder="Ex: 🔥 [PARTE 1] O SEGREDO DA DISCIPLINA..."
-                  className="w-full px-3.5 py-2.5 bg-[#0e0f17] border border-zinc-800 rounded-xl text-sm font-bold text-yellow-400 placeholder-zinc-500 focus:outline-none focus:border-purple-500"
-                />
-              </div>
-            </div>
-
-            {/* AI Jump-Cut & Retention Enhancer */}
-            <div className="p-4 bg-[#0e0f17] border border-zinc-800 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-md">
-              <div className="space-y-0.5 max-w-md">
-                <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Scissors className="w-3.5 h-3.5 text-pink-400" />
-                  Jump-Cut IA: Remover Pausas & Silêncios
-                </span>
-                <p className="text-[11px] text-zinc-400 leading-snug">
-                  Corta automaticamente hesitações e silêncios (&gt;0.35s) via FFmpeg para elevar o ritmo (WPM) ao padrão viral dos Shorts.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setRemoveSilence(!removeSilence)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  removeSilence
-                    ? 'bg-pink-600 text-white shadow-lg shadow-pink-900/40 ring-1 ring-pink-400'
-                    : 'bg-zinc-800 text-zinc-400 hover:text-white hover:bg-zinc-700'
-                }`}
-              >
-                <span>{removeSilence ? '✓ Ativado (-32dB)' : 'Desativado'}</span>
-              </button>
-            </div>
-
+            {/* Render / Export Error */}
             {renderError && (
-              <div className="p-3 rounded-xl bg-red-950/50 border border-red-500/40 text-red-300 text-xs flex items-center justify-between">
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-red-950/40 border border-red-500/40 text-red-200 text-xs flex items-center justify-between gap-2"
+              >
                 <span>{renderError}</span>
                 <button
                   type="button"
                   onClick={() => setRenderError('')}
-                  className="text-red-400 hover:text-white ml-2 text-xs font-bold cursor-pointer"
+                  aria-label="Fechar aviso"
+                  className="text-red-300 hover:text-white cursor-pointer"
                 >
-                  ✕
+                  <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
 
-            {/* Actions Bar */}
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <button
-                onClick={handleSaveToLibrary}
-                className="flex items-center gap-2 px-4 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white text-xs font-bold transition shadow-sm"
-              >
-                {isSaved ? <Check className="w-4 h-4 text-emerald-400" /> : <Bookmark className="w-4 h-4 text-pink-400" />}
-                <span>{isSaved ? 'Salvo na Biblioteca!' : 'Salvar Corte na Biblioteca'}</span>
-              </button>
-
-              <button
-                onClick={handleDownloadRealCut}
-                disabled={isRenderingCut}
-                className="flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/80 border border-emerald-500/40 text-emerald-200 hover:text-white text-xs font-bold transition shadow-sm disabled:opacity-50"
-                title="Baixar o arquivo de vídeo MP4 cortado em 9:16 diretamente do YouTube"
-              >
-                <Download className={`w-4 h-4 text-emerald-400 ${isRenderingCut ? 'animate-bounce' : ''}`} />
-                <span>{isRenderingCut ? (renderProgressMsg || 'Processando...') : 'Baixar Corte Real (MP4)'}</span>
-              </button>
-
-              <button
-                onClick={handleDownloadSrt}
-                className="flex items-center gap-2 px-4 py-3 rounded-xl bg-zinc-800/90 hover:bg-zinc-750 border border-cyan-500/30 text-cyan-200 hover:text-white text-xs font-bold transition shadow-sm"
-                title="Baixar arquivo de legendas (.SRT) para importar no CapCut, Premiere ou DaVinci Resolve"
-              >
-                <FileText className="w-4 h-4 text-cyan-400" />
-                <span>Baixar Legendas (.SRT)</span>
-              </button>
-
-              <button
-                onClick={handleExportPremiereXml}
-                className="flex items-center gap-2 px-4 py-3 rounded-xl bg-indigo-950/60 hover:bg-indigo-900/80 border border-indigo-500/40 text-indigo-200 hover:text-white text-xs font-bold transition shadow-sm"
-                title="Exportar timeline XML (FCP7/Premiere) para edição profissional no Adobe Premiere Pro e DaVinci Resolve"
-              >
-                <Sliders className="w-4 h-4 text-indigo-400" />
-                <span>Exportar XML (Premiere Pro)</span>
-              </button>
-
-              {onEnqueueCut && (
+            {/* Clean Actions Bar */}
+            <div className="pt-4 border-t border-zinc-800/80 space-y-3">
+              <div className="flex flex-col sm:flex-row gap-2.5">
                 <button
+                  type="button"
                   onClick={() => {
-                    const cutToEnqueue: ViralCut = selectedCut || {
-                      id: `cut-${Date.now()}`,
-                      title: overlayTitle,
-                      startTime,
-                      endTime,
-                      startSeconds: startSec,
-                      endSeconds: endSec,
-                      durationSeconds: duration,
-                      viralityScore: 94,
-                      hook: customHook || overlayTitle,
-                      payoff: 'Conclusão forte',
-                      neuromarketingTrigger: 'Curiosidade',
-                      viralityAnalysis: 'Trecho personalizado no editor 9:16',
-                      recommendedFormat: format,
-                      framing: { speaker1X, speaker1Y, speaker2X, speaker2Y, zoom, aiInsight },
-                      caption: {
-                        youtube: `${overlayTitle}\n\nAssista até o fim para entender! #Shorts`,
-                        instagram: `${overlayTitle}\n\nComente sua opinião abaixo! 👇`,
-                        tiktok: `${overlayTitle} 🤯 #fyp #viral`,
-                      },
-                      hashtags: ['Shorts', 'Viral', 'Podcasts', 'Motivação'],
-                    };
-                    onEnqueueCut(cutToEnqueue);
-                    confetti({ particleCount: 40, spread: 50 });
+                    const edited = getEditedCut();
+                    setSelectedCut(edited);
+                    onNavigateToPublish(edited);
                   }}
-                  className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-purple-900/60 hover:bg-purple-900/90 border border-purple-500/40 text-purple-200 hover:text-white text-xs font-bold transition shadow-sm"
-                  title="Adicionar este corte diretamente à fila de postagem automática"
+                  className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition cursor-pointer"
                 >
-                  <Zap className="w-4 h-4 text-yellow-400" />
-                  <span>+ Fila de Auto-Post</span>
+                  <span>Avançar para Publicar</span>
+                  <ArrowRight className="w-4 h-4" />
                 </button>
-              )}
 
-              <button
-                onClick={() => {
-                  if (selectedCut) {
-                    onNavigateToPublish({
-                      ...selectedCut,
-                      recommendedFormat: format,
-                      framing: { speaker1X, speaker1Y, speaker2X, speaker2Y, zoom, aiInsight },
-                    });
-                  } else {
-                    onNavigateToPublish({
-                      id: `cut-${Date.now()}`,
-                      title: overlayTitle,
-                      startTime,
-                      endTime,
-                      startSeconds: startSec,
-                      endSeconds: endSec,
-                      durationSeconds: duration,
-                      viralityScore: 94,
-                      hook: customHook || overlayTitle,
-                      payoff: 'Conclusão forte',
-                      neuromarketingTrigger: 'Curiosidade',
-                      viralityAnalysis: 'Trecho otimizado para retenção',
-                      recommendedFormat: format,
-                      framing: { speaker1X, speaker1Y, speaker2X, speaker2Y, zoom, aiInsight },
-                      caption: {
-                        youtube: `${overlayTitle}\n\nAssista até o fim para entender! #Shorts`,
-                        instagram: `${overlayTitle}\n\nComente sua opinião abaixo! 👇`,
-                        tiktok: `${overlayTitle} 🤯 #fyp #viral`,
-                      },
-                      hashtags: ['Shorts', 'Viral', 'Podcasts', 'Motivação'],
-                    });
-                  }
-                }}
-                className="flex-1 flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-[#7000ff] to-[#ff0055] text-white text-xs font-bold shadow-lg shadow-purple-900/40 hover:opacity-95 hover:scale-[1.01] active:scale-[0.99] transition"
-              >
-                <span>Avançar para Publicação & Legendas</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadRealCut}
+                  disabled={isRenderingCut}
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{isRenderingCut ? renderProgressMsg || 'Renderizando...' : 'Baixar MP4'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveToLibrary}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                >
+                  {isSaved ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Bookmark className="w-3.5 h-3.5 text-zinc-400" />}
+                  <span>{isSaved ? 'Salvo' : 'Salvar'}</span>
+                </button>
+
+                {onEnqueueCut && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const edited = getEditedCut();
+                      setSelectedCut(edited);
+                      onEnqueueCut(edited);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-violet-400" />
+                    <span>+ Fila</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleDownloadSrt}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>.SRT</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportPremiereXml}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                >
+                  <Sliders className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>XML Premiere</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* FFmpeg Code Snippet Card (Identical to Colab command) */}
-          <div className="bg-[#12131d] border border-zinc-800 rounded-3xl p-5 shadow-lg space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Terminal className="w-4 h-4 text-emerald-400" />
-                <h4 className="text-xs font-bold text-white uppercase tracking-wider">
-                  Comando de Renderização FFmpeg (Alta Definição Sem Distorção)
-                </h4>
-              </div>
-              <button
-                onClick={handleCopyCommand}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-[11px] font-semibold transition"
-              >
-                {isCopiedCommand ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{isCopiedCommand ? 'Copiado!' : 'Copiar Comando'}</span>
-              </button>
-            </div>
-            
-            <p className="text-[11px] text-zinc-400">
-              Caso deseje renderizar o corte no seu computador localmente em 4K/1080p usando FFmpeg e yt-dlp:
-            </p>
+          {/* Collapsed Advanced Accordion: Comando FFmpeg */}
+          <div className="bg-[#13141f] border border-zinc-800/90 rounded-2xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowFfmpegAccordion((prev) => !prev)}
+              className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-medium text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-zinc-500" />
+                <span>Avançado: Comando FFmpeg</span>
+              </span>
+              {showFfmpegAccordion ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
 
-            <div className="p-3 bg-black/80 rounded-xl border border-zinc-800/80 font-mono text-[11px] text-emerald-400 overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">
-              {ffmpegCommand}
-            </div>
+            {showFfmpegAccordion && (
+              <div className="px-5 pb-4 pt-1 border-t border-zinc-800/80 space-y-3 animate-fadeIn">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-zinc-400">
+                    Para renderizar localmente com yt-dlp e FFmpeg:
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleCopyCommand}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium transition cursor-pointer"
+                  >
+                    {isCopiedCommand ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{isCopiedCommand ? 'Copiado' : 'Copiar'}</span>
+                  </button>
+                </div>
+
+                <div className="p-3 bg-[#090a10] rounded-xl border border-zinc-800 font-mono text-[11px] text-zinc-300 overflow-x-auto whitespace-pre-wrap break-all leading-relaxed">
+                  {ffmpegCommand}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Right Column: Interactive 9:16 Smartphone Simulator (5 cols) */}
+        {/* Right Column: Interactive 9:16 Preview (5 cols) */}
         <div className="lg:col-span-5 flex flex-col items-center">
-          <div className="w-full flex items-center justify-between mb-3 px-2">
-            <span className="text-xs font-extrabold text-zinc-300 uppercase tracking-wider flex items-center gap-1.5">
-              <Smartphone className="w-4 h-4 text-pink-400" />
-              Simulador Vertical (Tela Limpa • 2 Palavras)
+          <div className="w-full max-w-sm flex items-center justify-between mb-3 px-1">
+            <span className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
+              <Smartphone className="w-4 h-4 text-violet-400" />
+              Prévia Vertical 9:16
             </span>
-            <span className="text-[10px] text-emerald-400 font-bold">Opção 3 Ativa ✓</span>
+            <span className="text-[11px] text-zinc-500 font-mono">
+              {startTime} – {endTime}
+            </span>
           </div>
 
           <ShortsPhonePreview
             videoId={videoId}
             videoUrl={videoUrl}
-            videoSrc={selectedCut?.previewUrl}
+            videoSrc={!isDirty ? selectedCut?.previewUrl : undefined}
             thumbnailUrl={videoInfo?.thumbnail}
             channelName={videoInfo?.author || 'cortes_virais'}
             startSeconds={startSec}
@@ -1233,7 +1317,6 @@ export const EditorTab: React.FC<EditorTabProps> = ({
             zoom={zoom}
           />
         </div>
-
       </div>
     </div>
   );
